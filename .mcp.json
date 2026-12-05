@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "chrome-devtools": {
-      "command": "cmd",
-      "args": ["/c", "npx", "-y", "chrome-devtools-mcp@1.13.0"]
+      "command": "node",
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/.claude/harness/mcp.js", "chrome-devtools-mcp@1.13.0"]
     }
   }
 }
