@@ -27,13 +27,62 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function readText(p) { try { return fs.readFileSync(p, 'utf8'); } catch { return null; } }
 function readJSON(p) { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } }
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const BUSY = new Set(['EEXIST', 'EPERM', 'EBUSY', 'EACCES']);
+const fail = (code, message) => Object.assign(new Error(message), { code });
 function writeFile(p, s) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  const tmp = `${p}.${process.pid}.tmp`;
+  const tmp = `${p}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, s);
-  try { fs.renameSync(tmp, p); } catch { fs.writeFileSync(p, s); fs.rmSync(tmp, { force: true }); }
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, p); return; } catch (e) {
+      if (i >= 20 || !BUSY.has(e.code)) { fs.rmSync(tmp, { force: true }); throw e; }
+      pause(5 + i * 5);
+    }
+  }
 }
 const writeJSON = (p, v) => writeFile(p, JSON.stringify(v));
+function replaceIfUnchanged(p, before, after) {
+  if (readText(p) !== before) return false;
+  writeFile(p, after);
+  return true;
+}
+const versionOf = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 12);
+
+const lockPath = name => at(DIR.state, 'locks', `${String(name).replace(/[^\w.-]+/g, '_')}.lock`);
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+function breakIfStale(file, staleMs) {
+  let st, seen = null;
+  try { st = fs.statSync(file); } catch { return; }
+  try { seen = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  const dead = seen && seen.pid && !alive(seen.pid);
+  if (!dead && Date.now() - st.mtimeMs < staleMs) return;
+  const grave = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.stale`;
+  try { fs.renameSync(file, grave); } catch { return; }
+  let moved = null;
+  try { moved = JSON.parse(fs.readFileSync(grave, 'utf8')); } catch {}
+  if (seen && moved && moved.token !== seen.token) { try { fs.linkSync(grave, file); } catch {} }
+  fs.rmSync(grave, { force: true });
+}
+function lock(name, { timeout = 5000, stale = 30000 } = {}) {
+  const file = lockPath(name);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const token = `${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  const deadline = Date.now() + timeout;
+  for (let i = 0; ; i++) {
+    try {
+      fs.writeFileSync(file, JSON.stringify({ token, pid: process.pid, at: new Date().toISOString() }), { flag: 'wx' });
+      return () => { try { if (JSON.parse(fs.readFileSync(file, 'utf8')).token === token) fs.rmSync(file); } catch {} };
+    } catch (e) { if (!BUSY.has(e.code)) throw e; }
+    breakIfStale(file, stale);
+    if (Date.now() > deadline) throw fail('ELOCKED', `"${name}" is locked by another process; retry shortly.`);
+    pause(Math.min(40, 2 + i * 2) + Math.random() * 6);
+  }
+}
+function withLock(name, fn, opts) {
+  const release = lock(name, opts);
+  try { return fn(); } finally { release(); }
+}
 function append(p, v) { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.appendFileSync(p, JSON.stringify(v) + '\n'); }
 function logError(where, err) {
   try { fs.mkdirSync(at(DIR.state), { recursive: true }); fs.appendFileSync(at(DIR.state, 'hook-errors.log'), `${new Date().toISOString()} ${where} ${(err && err.stack) || err}\n`); } catch {}
@@ -88,12 +137,22 @@ function setFM(text, fields) {
   }
   return `---\n${head}\n---\n${body}`;
 }
-function setFields(file, fields) {
+function setFields(file, fields, { expect = {}, ifVersion } = {}) {
   const p = path.resolve(ROOT, file);
-  const text = readText(p);
-  if (text === null) throw new Error(`not found: ${file}`);
-  writeFile(p, setFM(text, { ...fields, updated: fields.updated || today() }));
-  return rel(p);
+  const r = rel(p);
+  return withLock(`file-${versionOf(r.toLowerCase())}`, () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const text = readText(p);
+      if (text === null) throw new Error(`not found: ${r}`);
+      if (ifVersion && ifVersion !== versionOf(text)) throw fail('ESTALE', `${r} changed since version ${ifVersion} (now ${versionOf(text)}). Re-read it, then retry.`);
+      const data = parseFM(text).data;
+      const bad = Object.entries(expect).filter(([k, v]) => String(data[k] ?? '') !== String(v));
+      if (bad.length) throw fail('ESTALE', `${r} changed: expected ${bad.map(([k, v]) => `${k}=${v}`).join(', ')} but found ${bad.map(([k]) => `${k}=${data[k] ?? ''}`).join(', ')}. Re-read it, then retry.`);
+      const next = setFM(text, { ...fields, updated: fields.updated || today() });
+      if (replaceIfUnchanged(p, text, next)) return { path: r, version: versionOf(next) };
+    }
+    throw fail('ESTALE', `${r} keeps changing under concurrent edits; retry later.`);
+  });
 }
 
 const stripFences = s => s.replace(/^[ \t]*(```|~~~)[^\n]*\n[\s\S]*?^[ \t]*\1[^\n]*$/gm, '');
@@ -227,19 +286,25 @@ function git(args, opts = {}) {
 }
 const WIKI_REF = 'refs/wiki/history';
 function snapshotWiki(message = 'wiki snapshot') {
+  let idx;
+  try { idx = path.resolve(ROOT, git(['rev-parse', '--git-path', 'wiki-history.index'])); } catch { return null; }
   try {
-    const idx = path.resolve(ROOT, git(['rev-parse', '--git-path', 'wiki-history.index']));
-    const who = { GIT_AUTHOR_NAME: 'Harness Wiki', GIT_AUTHOR_EMAIL: 'wiki@harness.local', GIT_COMMITTER_NAME: 'Harness Wiki', GIT_COMMITTER_EMAIL: 'wiki@harness.local' };
-    const env = { ...process.env, ...who, GIT_INDEX_FILE: idx };
-    git(['add', '-A', '-f', '--', DIR.wiki], { env });
-    const tree = git(['write-tree'], { env });
-    let parent = '';
-    try { parent = git(['rev-parse', '-q', '--verify', WIKI_REF]); } catch {}
-    if (parent && git(['rev-parse', `${parent}^{tree}`]) === tree) return null;
-    const commit = git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message], { env });
-    git(['update-ref', WIKI_REF, commit, ...(parent ? [parent] : [])]);
-    return commit;
-  } catch { return null; }
+    return withLock('wiki-snapshot', () => {
+      const who = { GIT_AUTHOR_NAME: 'Harness Wiki', GIT_AUTHOR_EMAIL: 'wiki@harness.local', GIT_COMMITTER_NAME: 'Harness Wiki', GIT_COMMITTER_EMAIL: 'wiki@harness.local' };
+      const env = { ...process.env, ...who, GIT_INDEX_FILE: idx };
+      fs.rmSync(`${idx}.lock`, { force: true });
+      git(['add', '-A', '-f', '--', DIR.wiki], { env });
+      const tree = git(['write-tree'], { env });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        let parent = '';
+        try { parent = git(['rev-parse', '-q', '--verify', WIKI_REF]); } catch {}
+        if (parent && git(['rev-parse', `${parent}^{tree}`]) === tree) return null;
+        const commit = git(['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message], { env });
+        try { git(['update-ref', WIKI_REF, commit, parent]); return commit; } catch {}
+      }
+      throw new Error(`${WIKI_REF} kept moving during the snapshot`);
+    }, { timeout: 20000, stale: 60000 });
+  } catch (e) { logError('wiki snapshot', e); return null; }
 }
 function wikiHistory(note) {
   const hits = Object.keys(wikiIndex()).filter(r => norm(r).includes(norm(note)));
@@ -263,13 +328,15 @@ function projects() {
   try { dirs = fs.readdirSync(base, { withFileTypes: true }).filter(e => e.isDirectory() && !/^[._]/.test(e.name)).map(e => e.name); } catch {}
   return dirs.map(name => {
     const planFile = path.join(base, name, 'plan.md');
-    const plan = fs.existsSync(planFile) ? { ...parseFM(readText(planFile)).data, path: rel(planFile) } : null;
+    const planText = readText(planFile);
+    const plan = planText === null ? null : { ...parseFM(planText).data, path: rel(planFile), version: versionOf(planText) };
     const steps = mdFiles(path.join(base, name, 'steps')).map(f => {
-      const d = parseFM(readText(f)).data;
+      const text = readText(f) || '';
+      const d = parseFM(text).data;
       return {
         id: path.basename(f, '.md'), path: rel(f), title: d.title || path.basename(f, '.md'), status: d.status || 'todo',
         depends_on: arr(d.depends_on), touches: arr(d.touches), owner: d.owner || '', branch: d.branch || '',
-        commit: d.commit || '', pr: d.pr || '', attempts: Number(d.attempts || 0), updated: d.updated || '',
+        commit: d.commit || '', pr: d.pr || '', attempts: Number(d.attempts || 0), updated: d.updated || '', version: versionOf(text),
       };
     }).sort((a, b) => a.id.localeCompare(b.id));
     const done = steps.filter(s => s.status === 'done').map(s => s.id);
@@ -293,12 +360,19 @@ function addSource(file, { move = false } = {}) {
   const hash = sha256(buf);
   const ext = path.extname(src);
   const stem = `${today()}-${path.basename(src, ext)}`;
-  fs.mkdirSync(at(DIR.raw), { recursive: true });
-  let dst = at(DIR.raw, stem + ext);
-  for (let i = 2; fs.existsSync(dst) && sha256(fs.readFileSync(dst)) !== hash; i++) dst = at(DIR.raw, `${stem}-${i}${ext}`);
-  if (!fs.existsSync(dst)) fs.copyFileSync(src, dst, fs.constants.COPYFILE_EXCL);
-  if (move && rel(src).startsWith(DIR.inbox + '/')) fs.rmSync(src);
-  return { raw: rel(dst), sha256: hash, bytes: buf.length, from: rel(src) };
+  return withLock('raw', () => {
+    fs.mkdirSync(at(DIR.raw), { recursive: true });
+    let dst = at(DIR.raw, stem + ext);
+    for (let i = 2; ; i++) {
+      try { fs.writeFileSync(dst, buf, { flag: 'wx' }); break; } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        if (sha256(fs.readFileSync(dst)) === hash) break;
+        dst = at(DIR.raw, `${stem}-${i}${ext}`);
+      }
+    }
+    if (move && rel(src).startsWith(DIR.inbox + '/')) fs.rmSync(src, { force: true });
+    return { raw: rel(dst), sha256: hash, bytes: buf.length, from: rel(src) };
+  });
 }
 
 const sessionDir = sid => at(DIR.sessions, String(sid || 'unknown').replace(/[^\w.-]/g, '_'));
@@ -481,13 +555,19 @@ async function pingDashboard(d) {
 async function ensureDashboard() {
   const d = readJSON(dashFile());
   if (await pingDashboard(d)) return { ...d, started: false };
-  const child = spawn(process.execPath, [path.join(__dirname, 'dashboard.js')], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
-  for (let i = 0; i < 40; i++) {
-    await sleep(100);
-    const n = readJSON(dashFile());
-    if (n && n.pid === child.pid && await pingDashboard(n)) return { ...n, started: true };
-  }
+  let release;
+  try { release = lock('dashboard-start', { timeout: 8000, stale: 15000 }); } catch { return null; }
+  try {
+    const again = readJSON(dashFile());
+    if (await pingDashboard(again)) return { ...again, started: false };
+    const child = spawn(process.execPath, [path.join(__dirname, 'dashboard.js')], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true });
+    child.unref();
+    for (let i = 0; i < 40; i++) {
+      await sleep(100);
+      const n = readJSON(dashFile());
+      if (n && n.pid === child.pid && await pingDashboard(n)) return { ...n, started: true };
+    }
+  } finally { release(); }
   return null;
 }
 async function askDashboard(input) {
@@ -598,12 +678,15 @@ function reportCheck(input) {
   const missing = need.filter(k => !new RegExp(`^\\W*${k}`, 'm').test(msg));
   if (!missing.length) return null;
   const file = at(DIR.state, 'report-blocks.json');
-  const blocks = readJSON(file) || {};
-  const n = blocks[input.agent_id] || 0;
-  if (n >= 2) return null;
-  blocks[input.agent_id] = n + 1;
-  try { writeJSON(file, blocks); } catch {}
-  return `Report contract: your final message must end with these lines: ${need.join(' ')} (missing: ${missing.join(' ')}). Add them with real values.`;
+  const blocked = withLock('report-blocks', () => {
+    const blocks = readJSON(file) || {};
+    const n = blocks[input.agent_id] || 0;
+    if (n >= 2) return false;
+    blocks[input.agent_id] = n + 1;
+    writeJSON(file, blocks);
+    return true;
+  });
+  return blocked ? `Report contract: your final message must end with these lines: ${need.join(' ')} (missing: ${missing.join(' ')}). Add them with real values.` : null;
 }
 
 function init() {
@@ -611,11 +694,9 @@ function init() {
   for (const d of [DIR.inbox, DIR.projects, DIR.wiki, DIR.resources, DIR.archives]) fs.mkdirSync(at(d), { recursive: true });
   for (const f of ['index.md', 'hot.md', 'log.md', 'overview.md']) {
     const p = at(DIR.wiki, f);
-    if (fs.existsSync(p)) continue;
-    const tpl = readText(path.join(__dirname, 'templates', f));
+    const tpl = fs.existsSync(p) ? null : readText(path.join(__dirname, 'templates', f));
     if (tpl === null) continue;
-    fs.writeFileSync(p, tpl.replace(/\{\{date\}\}/g, today()));
-    created.push(rel(p));
+    try { fs.writeFileSync(p, tpl.replace(/\{\{date\}\}/g, today()), { flag: 'wx' }); created.push(rel(p)); } catch (e) { if (e.code !== 'EEXIST') throw e; }
   }
   return created;
 }
@@ -737,6 +818,7 @@ function dashboardState(records, pending) {
 
 module.exports = {
   ROOT, DIR, at, rel, today, clip, arr, readText, readJSON, writeFile, writeJSON, append, logError, walk, mdFiles,
+  lock, withLock, lockPath, replaceIfUnchanged, versionOf,
   parseFM, setFM, setFields, wikiIndex, searchWiki, formatHits, lintWiki, snapshotWiki, wikiHistory, snapshotInfo,
   projects, inbox, addSource, record, archive, sessionDir, Records, events, totalTokens, brief,
   ensureDashboard, pingDashboard, askDashboard, dashFile, guard, countComments, commentCheck, reportCheck,

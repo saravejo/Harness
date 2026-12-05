@@ -27,6 +27,7 @@ Start with [[overview|Vault overview]]. See [[hot|Recent context]] and
 - [[How does the build pipeline work]]
 - [[How do I approve actions from the dashboard]]
 - [[How does the harness improve itself]]
+- [[How does the harness handle concurrent writers]]
 
 ## Questions
 
