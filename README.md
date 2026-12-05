@@ -23,7 +23,7 @@ cd Harness
 claude
 ```
 
-Trust the folder when asked, and approve the `chrome-devtools` MCP server when you want browser testing. The first session creates the core wiki pages and starts the dashboard at http://127.0.0.1:4317. The same `.mcp.json` works on macOS, Linux and Windows: it starts the server through `.claude/harness/mcp.js`, which runs `npx` the right way for each system.
+Trust the folder when asked, then run `/setup`. It checks that Claude Code can run Node 20+ and that the hooks fire, plus git, GitHub CLI sign-in, Chrome, npx, the dashboard and the tests, and gives the exact fix for anything missing. On macOS this catches the most common problem: an app opened from the Dock often can't see Homebrew or nvm, so every hook fails. Approve the `chrome-devtools` MCP server when you want browser testing. The first session creates the core wiki pages and starts the dashboard at http://127.0.0.1:4317. The same `.mcp.json` works on macOS, Linux and Windows: it starts the server through `.claude/harness/mcp.js`, which runs `npx` the right way for each system.
 
 Your clone is your own vault. Agents never push it or open PRs from it (a hook enforces this); project code gets its own repository in `1 - Projects/<name>/repo`. Update the harness later with `git pull`: your notes, projects and records are not tracked, so updates never touch them.
 
@@ -50,6 +50,7 @@ Your clone is your own vault. Agents never push it or open PRs from it (a hook e
 | Watch and approve | `/dashboard` |
 | Change what the dashboard shows | `/dashboard-customize` |
 | Improve the harness | `/audit` |
+| Check this machine (after cloning, or when something seems off) | `/setup` |
 
 ## How it works
 
@@ -64,6 +65,7 @@ Each topic is one short note in the wiki:
 - [How do I approve actions from the dashboard?](<2 - Wiki/harness/How do I approve actions from the dashboard.md>)
 - [How does the harness improve itself?](<2 - Wiki/harness/How does the harness improve itself.md>)
 - [How does the harness handle concurrent writers?](<2 - Wiki/harness/How does the harness handle concurrent writers.md>)
+- [How do I check that the harness works on this machine?](<2 - Wiki/harness/How do I check that the harness works on this machine.md>)
 
 ## Deterministic CLI
 
@@ -71,7 +73,7 @@ Each topic is one short note in the wiki:
 node .claude/harness/cli.js
 ```
 
-`wiki search|lint|snapshot|history`, `inbox`, `source add`, `steps`, `set`, `records`, `suggest`, `dashboard`. Agents and skills call it so answers come from code, not guesses.
+`wiki search|lint|snapshot|history`, `inbox`, `source add`, `steps`, `set`, `records`, `suggest`, `dashboard`, `doctor`. Agents and skills call it so answers come from code, not guesses.
 
 ## Settings
 

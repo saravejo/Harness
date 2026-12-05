@@ -30,6 +30,7 @@ Start with [[overview|Vault overview]]. See [[hot|Recent context]] and
 - [[How does the harness handle concurrent writers]]
 - [[How do I adapt the harness to my needs]]
 - [[How do I customize the dashboard]]
+- [[How do I check that the harness works on this machine]]
 
 ## Questions
 
