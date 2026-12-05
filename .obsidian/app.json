@@ -1,0 +1,7 @@
+{
+  "newLinkFormat": "absolute",
+  "userIgnoreFilters": [
+    "3 - Resources/raw/",
+    "4 - Archives/sessions/"
+  ]
+}

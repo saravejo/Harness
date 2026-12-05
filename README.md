@@ -1,0 +1,90 @@
+# Harness
+
+A KISS harness for [Claude Code](https://code.claude.com) that is also an Obsidian vault. Open Claude Code (and, if you like, Obsidian) in this folder and you get:
+
+- **LLM wiki as memory.** Claude Code's auto memory is off. Knowledge lives in `2 - Wiki/` as atomic notes (one question per note), never deleted, every version snapshotted. Adapted from [claude-obsidian](https://github.com/AgriciDaniel/claude-obsidian).
+- **MTP hook layer.** Deterministic hooks inject context, enforce rules and record every prompt, tool call, tool output and reply.
+- **PI coding agents.** Coordinator, builders, verifier: one verifiable outcome per PR, empirical tests, Chrome DevTools.
+- **Real-time dashboard.** Tasks, time, tokens, approvals, wiki health and suggested next activities.
+- **Self-improvement.** Five audit agents turn session records into suggestions you approve.
+
+## Requirements
+
+- Claude Code 2.1 or later (CLI or desktop app)
+- Node.js 20+ for the hooks, CLI and dashboard (no npm packages), Git, and the GitHub CLI (`gh`) for PRs
+- Chrome, for the `chrome-devtools` MCP server (fetched by `npx` on first use)
+- Obsidian, optional, to browse the vault
+
+## Start
+
+```powershell
+git clone https://github.com/saravejo/Harness.git
+cd Harness
+claude
+```
+
+Trust the folder when asked, and approve the `chrome-devtools` MCP server when you want browser testing. The first session creates the core wiki pages and starts the dashboard at http://127.0.0.1:4317. On macOS or Linux, change `.mcp.json` to `"command": "npx", "args": ["-y", "chrome-devtools-mcp@1.13.0"]`.
+
+## Folders
+
+| Folder | Holds |
+|---|---|
+| `.claude/` | `settings.json` (hooks), `agents/`, `skills/`, `harness/` (hook script, CLI, dashboard, tests) |
+| `0 - Inbox/` | New sources and audit suggestions waiting for triage |
+| `1 - Projects/` | Active projects: `plan.md`, `steps/`, code in `repo/` |
+| `2 - Wiki/` | The LLM wiki, the only long-term memory |
+| `3 - Resources/` | Reference material; `raw/` keeps immutable source copies |
+| `4 - Archives/` | Finished work, audit reports, full session records |
+
+## Daily use
+
+| You want to | Do |
+|---|---|
+| Add a source | Drop it in `0 - Inbox/`, run `/wiki-ingest` |
+| Keep something from the chat | `/save` |
+| Ask what the wiki knows | Just ask, or `/wiki-query` |
+| Check wiki health | `/wiki-lint` |
+| Build software | Write `1 - Projects/<name>/plan.md`, approve it on the dashboard, run `/build <name>` |
+| Watch and approve | `/dashboard` |
+| Improve the harness | `/audit` |
+
+## How it works
+
+Each topic is one short note in the wiki:
+
+- [How is this vault organized?](<2 - Wiki/harness/How is this vault organized.md>)
+- [How do I add knowledge to the wiki?](<2 - Wiki/harness/How do I add knowledge to the wiki.md>)
+- [Why are wiki notes never deleted?](<2 - Wiki/harness/Why are wiki notes never deleted.md>)
+- [What does the hook layer do?](<2 - Wiki/harness/What does the hook layer do.md>)
+- [How are sessions recorded?](<2 - Wiki/harness/How are sessions recorded.md>)
+- [How does the build pipeline work?](<2 - Wiki/harness/How does the build pipeline work.md>)
+- [How do I approve actions from the dashboard?](<2 - Wiki/harness/How do I approve actions from the dashboard.md>)
+- [How does the harness improve itself?](<2 - Wiki/harness/How does the harness improve itself.md>)
+
+## Deterministic CLI
+
+```powershell
+node .claude/harness/cli.js
+```
+
+`wiki search|lint|snapshot|history`, `inbox`, `source add`, `steps`, `set`, `records`, `suggest`, `dashboard`. Agents and skills call it so answers come from code, not guesses.
+
+## Settings
+
+- `autoMemoryEnabled: false`: the wiki is the memory.
+- `cleanupPeriodDays: 36500`: Claude Code keeps its transcripts for 100 years.
+- Environment variables: `HARNESS_DASHBOARD=off` (no auto-start), `HARNESS_PORT` (default 4317), `HARNESS_APPROVAL_WAIT` (seconds a permission request waits on an open dashboard, default 45, `0` turns it off), `HARNESS_ATOMIC_WORDS` (note size that lint flags, default 400).
+
+## Privacy
+
+This repo is public. Session records, runtime state and your own vault content (inbox, projects, wiki notes, resources, archives) are gitignored; only the harness and its documentation are tracked. Wiki history lives in the local git ref `refs/wiki/history`, which `git push` never sends. If you make the repo private and want your notes on GitHub, delete the "personal vault content" block in `.gitignore`.
+
+## Tests
+
+```powershell
+node --test .claude/harness/test/
+```
+
+## License and credits
+
+MIT, see [LICENSE](LICENSE). The wiki layer is adapted from [claude-obsidian](https://github.com/AgriciDaniel/claude-obsidian) (MIT); see [NOTICE.md](NOTICE.md).

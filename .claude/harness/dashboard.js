@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const lib = require('./lib');
+
+const ACTIONS = [
+  { re: /^1 - Projects\/[^/]+\/plan\.md$/, statuses: ['approved', 'draft', 'building', 'done'] },
+  { re: /^1 - Projects\/[^/]+\/steps\/[^/]+\.md$/, statuses: ['todo'] },
+  { re: /^0 - Inbox\/[^/]+\.md$/, statuses: ['accepted', 'dismissed', 'open'], type: 'suggestion' },
+];
+
+function serve() {
+  const token = crypto.randomBytes(16).toString('hex');
+  const clients = new Set();
+  const approvals = new Map();
+  const records = new lib.Records();
+  let stateJSON = '{}';
+
+  const pending = () => [...approvals.values()].map(({ waiters, timer, ...a }) => a);
+  const rebuild = force => {
+    try {
+      const json = JSON.stringify({ ...lib.dashboardState(records, pending()), viewers: clients.size });
+      if (!force && json === stateJSON) return;
+      stateJSON = json;
+      for (const c of clients) c.write(`event: state\ndata: ${json}\n\n`);
+    } catch (e) { lib.logError('dashboard', e); }
+  };
+  const send = (res, code, body, type = 'application/json; charset=utf-8') => {
+    res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+    res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  };
+  const readBody = req => new Promise(resolve => {
+    let s = '';
+    req.on('data', c => { s += c; if (s.length > 1e6) req.destroy(); });
+    req.on('end', () => { try { resolve(JSON.parse(s || '{}')); } catch { resolve({}); } });
+  });
+  const note = (sid, data) => { try { lib.record({ session_id: sid || '_dashboard', hook_event_name: 'DashboardDecision', ...data }); } catch {} };
+  const settle = (a, decision, message = '') => {
+    clearTimeout(a.timer);
+    for (const w of a.waiters) if (!w.writableEnded) send(w, 200, { decision, message });
+    approvals.delete(a.id);
+    rebuild(true);
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) return send(res, 403, { error: 'host' });
+      const url = new URL(req.url, 'http://localhost');
+      const p = url.pathname;
+      if (req.method === 'GET' && p === '/') return send(res, 200, fs.readFileSync(path.join(__dirname, 'dashboard.html'), 'utf8').replace('__TOKEN__', token), 'text/html; charset=utf-8');
+      if (p === '/api/ping') return send(res, 200, { ok: true, pid: process.pid });
+      if ((req.headers['x-harness-token'] || url.searchParams.get('token')) !== token) return send(res, 401, { error: 'token' });
+
+      if (req.method === 'GET' && p === '/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+        res.write(`retry: 2000\nevent: state\ndata: ${stateJSON}\n\n`);
+        clients.add(res);
+        res.on('close', () => { clients.delete(res); rebuild(); });
+        return rebuild();
+      }
+      if (req.method === 'GET' && p === '/api/state') return send(res, 200, stateJSON);
+
+      if (req.method === 'POST' && p === '/api/approvals') {
+        const b = await readBody(req);
+        if (!clients.size) return send(res, 200, { id: null, viewers: 0 });
+        const a = { id: crypto.randomUUID(), ts: new Date().toISOString(), session_id: b.session_id || '', agent_type: b.agent_type || '', tool_name: b.tool_name || '', tool_input: b.tool_input || {}, cwd: b.cwd || '', waiters: [], timer: null };
+        approvals.set(a.id, a);
+        a.timer = setTimeout(() => settle(a, null), 120e3);
+        rebuild(true);
+        return send(res, 200, { id: a.id, viewers: clients.size });
+      }
+      let m = /^\/api\/approvals\/([\w-]+)\/wait$/.exec(p);
+      if (req.method === 'GET' && m) {
+        const a = approvals.get(m[1]);
+        if (!a) return send(res, 200, { decision: null });
+        const secs = Math.min(600, Math.max(1, Number(url.searchParams.get('seconds')) || 45));
+        a.waiters.push(res);
+        clearTimeout(a.timer);
+        a.timer = setTimeout(() => settle(a, null), secs * 1000);
+        res.on('close', () => { if (approvals.has(a.id) && !res.writableEnded) settle(a, null); });
+        return;
+      }
+      m = /^\/api\/approvals\/([\w-]+)$/.exec(p);
+      if (req.method === 'POST' && m) {
+        const a = approvals.get(m[1]);
+        const b = await readBody(req);
+        if (!a) return send(res, 404, { error: 'This request was already answered or timed out.' });
+        if (!['allow', 'deny'].includes(b.decision)) return send(res, 400, { error: 'decision must be allow or deny' });
+        note(a.session_id, { agent_type: a.agent_type, tool_name: a.tool_name, tool_input: a.tool_input, decision: b.decision });
+        settle(a, b.decision, b.decision === 'deny' ? 'Denied from the harness dashboard.' : '');
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && p === '/api/action') {
+        const b = await readBody(req);
+        const r = String(b.path || '').replace(/\\/g, '/');
+        const rule = ACTIONS.find(x => x.re.test(r));
+        if (!rule || r.includes('..') || !rule.statuses.includes(b.status)) return send(res, 400, { error: 'action not allowed' });
+        const text = lib.readText(lib.at(r));
+        if (text === null) return send(res, 404, { error: 'file not found' });
+        if (rule.type && lib.parseFM(text).data.type !== rule.type) return send(res, 400, { error: 'wrong note type' });
+        lib.setFields(r, { status: b.status });
+        note('_dashboard', { path: r, decision: b.status });
+        rebuild(true);
+        return send(res, 200, { ok: true });
+      }
+      send(res, 404, { error: 'not found' });
+    } catch (e) {
+      lib.logError('dashboard request', e);
+      if (!res.headersSent) send(res, 500, { error: 'internal error' });
+    }
+  });
+
+  const base = process.env.HARNESS_PORT !== undefined ? Number(process.env.HARNESS_PORT) : 4317;
+  let port = base;
+  server.on('error', e => {
+    if (e.code === 'EADDRINUSE' && base && port < base + 20) return server.listen(++port, '127.0.0.1');
+    lib.logError('dashboard listen', e);
+    process.exit(1);
+  });
+  server.on('listening', () => {
+    const { port: actual } = server.address();
+    const url = `http://127.0.0.1:${actual}`;
+    lib.writeJSON(lib.dashFile(), { pid: process.pid, port: actual, url, token, started: new Date().toISOString() });
+    rebuild(true);
+    process.stdout.write(`Harness dashboard: ${url}\n`);
+  });
+  server.listen(port, '127.0.0.1');
+  setInterval(rebuild, 1500);
+  setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 20e3);
+  process.on('exit', () => {
+    const cur = lib.readJSON(lib.dashFile());
+    if (cur && cur.pid === process.pid) { try { fs.rmSync(lib.dashFile()); } catch {} }
+  });
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) process.on(sig, () => process.exit(0));
+}
+
+if (process.argv.includes('--ensure')) lib.ensureDashboard().then(d => process.stdout.write(`${d ? d.url : 'dashboard failed to start'}\n`));
+else serve();
