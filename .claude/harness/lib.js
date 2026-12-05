@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 const { execFileSync, spawn, exec } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 
@@ -20,7 +21,35 @@ const DIR = {
 const ATOMIC_WORDS = Number(process.env.HARNESS_ATOMIC_WORDS || 400);
 const at = (...p) => path.join(ROOT, ...p);
 const today = () => new Date().toISOString().slice(0, 10);
-const rel = (p, base = ROOT) => path.relative(ROOT, path.resolve(base, String(p))).split(path.sep).join('/');
+function realish(p) {
+  const tail = [];
+  let cur = path.resolve(p);
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(cur), ...tail.reverse()); } catch {}
+    const up = path.dirname(cur);
+    if (up === cur) return path.resolve(p);
+    tail.push(path.basename(cur));
+    cur = up;
+  }
+}
+const REAL_ROOT = realish(ROOT);
+const CASE_INSENSITIVE = (() => {
+  const i = REAL_ROOT.search(/[a-z][^a-z]*$/i);
+  if (i < 0) return process.platform === 'win32' || process.platform === 'darwin';
+  const c = REAL_ROOT[i];
+  const flipped = REAL_ROOT.slice(0, i) + (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()) + REAL_ROOT.slice(i + 1);
+  return fs.existsSync(flipped);
+})();
+const fold = s => (CASE_INSENSITIVE ? String(s).toLowerCase() : String(s));
+function relTo(root, abs) {
+  const pre = root.endsWith(path.sep) ? root : root + path.sep;
+  if (fold(abs) === fold(root)) return '';
+  if (fold(abs).startsWith(fold(pre))) return abs.slice(pre.length).split(path.sep).join('/');
+  return path.relative(root, abs).split(path.sep).join('/');
+}
+const rel = (p, base = ROOT) => relTo(ROOT, path.resolve(base, String(p)));
+const vaultRel = (p, base = ROOT) => relTo(REAL_ROOT, realish(path.resolve(base, String(p))));
+const under = (r, dir) => fold(r) === fold(dir) || fold(r).startsWith(fold(dir) + '/');
 const clip = (s, n) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
 const arr = v => (Array.isArray(v) ? v : v ? [v] : []);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -156,7 +185,7 @@ function reviewNote(from, to, text) {
 function setFields(file, fields, { expect = {}, ifVersion, append } = {}) {
   const p = path.resolve(ROOT, file);
   const r = rel(p);
-  return withLock(`file-${versionOf(r.toLowerCase())}`, () => {
+  return withLock(`file-${versionOf(fold(vaultRel(p)))}`, () => {
     for (let attempt = 0; attempt < 3; attempt++) {
       const text = readText(p);
       if (text === null) throw new Error(`not found: ${r}`);
@@ -428,7 +457,7 @@ function addSource(file, { move = false } = {}) {
         dst = at(DIR.raw, `${stem}-${i}${ext}`);
       }
     }
-    if (move && rel(src).startsWith(DIR.inbox + '/')) fs.rmSync(src, { force: true });
+    if (move && under(vaultRel(src), DIR.inbox)) fs.rmSync(src, { force: true });
     return { raw: rel(dst), sha256: hash, bytes: buf.length, from: rel(src) };
   });
 }
@@ -712,8 +741,9 @@ const GH_WRITE = new RegExp(String.raw`${HEAD}gh\s+(?:pr\s+(?:create|merge|edit|
 const GH_MERGE = new RegExp(String.raw`${HEAD}gh\s+pr\s+merge\b`);
 const VERIFIER_WRITE = new RegExp(String.raw`${HEAD}(?:git\s+(?:commit|push|merge|rebase|reset|cherry-pick|revert|am)\b|gh\s+pr\s+(?:merge|close|edit|ready|review|create)\b)`);
 const unq = s => s.replace(/^(['"])(.*)\1$/, '$2');
+const CD = new RegExp(String.raw`^(?:cd(?:\s+/d)?|Set-Location|sl|pushd)\s+(?:-Path\s+)?${ARG}\s*$`, 'i');
 const gitOut = (dir, args) => { try { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 4000 }).trim(); } catch { return ''; } };
-const samePath = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+const samePath = (a, b) => fold(realish(a)) === fold(realish(b));
 const VAULT_PUSH = 'This folder is your local vault, a clone of the harness template: agents never push it or open PRs from it. Push and open PRs only inside a project\'s own repository (1 - Projects/<name>/repo). Template maintainers can allow it in their own clone with: git config harness.allowPush true';
 function vaultPushReason(command, cwd) {
   if (!/\bgit\b[\s\S]*\bpush\b|\bgh\s+(?:pr|repo)\b/.test(command)) return null;
@@ -722,7 +752,7 @@ function vaultPushReason(command, cwd) {
   const slug = m ? m[1].toLowerCase() : '';
   let dir = path.resolve(ROOT, cwd || '.');
   for (const s of segments(command)) {
-    const cd = new RegExp(String.raw`^(?:cd(?:\s+/d)?|Set-Location|sl|pushd)\s+(?:-Path\s+)?${ARG}\s*$`, 'i').exec(s);
+    const cd = CD.exec(s);
     if (cd) { dir = path.resolve(dir, unq(cd[1])); continue; }
     if (!GIT_PUSH.test(s) && !GH_WRITE.test(s)) continue;
     if (slug && s.toLowerCase().includes(slug)) return VAULT_PUSH;
@@ -746,6 +776,22 @@ const APPROVALS_DENIED = 'Only the user approves dashboard command widgets, with
 const switchesMode = s => /cli\.js["']?\s+edit(?:\s+(?!off\b|status\b)\S+|\s*$)/i.test(s) || /edit-mode\.json/i.test(s)
   || (/^(?:&\s*)?(?:sudo\s+)?git\b.*\sconfig\b/i.test(s) && /\bharness\./i.test(s) && !/\s--(?:get|get-all|get-regexp|list|unset|unset-all)\b/.test(s));
 const PROTECTED = /2(\\ | )-(\\ | )Wiki|3(\\ | )-(\\ | )Resources[\\/]+raw/i;
+const PATH_ARG = /"([^"]*)"|'([^']*)'|((?:\\ |\S)+)/g;
+function protectedTarget(segs, cwd) {
+  let dir = path.resolve(ROOT, cwd || '.');
+  for (const s of segs) {
+    const cd = CD.exec(s);
+    if (cd) { dir = path.resolve(dir, unq(cd[1])); continue; }
+    if (!DESTRUCTIVE.test(s) && !DESTRUCTIVE_ARG.test(bare(s))) continue;
+    for (const m of s.matchAll(PATH_ARG)) {
+      const a = m[1] ?? m[2] ?? m[3].replace(/\\ /g, ' ');
+      if (a.startsWith('-')) continue;
+      const r = vaultRel(a.replace(/^~(?=[\\/]|$)/, os.homedir()), dir);
+      if (under(r, DIR.wiki) || under(r, DIR.raw)) return true;
+    }
+  }
+  return false;
+}
 const PI_AGENTS = new Set(['coordinator', 'builder', 'verifier']);
 const AUDIT_DIRS = [DIR.audits, DIR.inbox, DIR.wiki];
 function guard(input) {
@@ -758,7 +804,7 @@ function guard(input) {
     const segs = segments(cmd);
     if (segs.some(s => /widget-approvals\.json/i.test(s))) return APPROVALS_DENIED;
     if (segs.some(switchesMode)) return SWITCH_DENIED;
-    if (segs.some(s => DESTRUCTIVE.test(s) || DESTRUCTIVE_ARG.test(bare(s))) && PROTECTED.test(cmd)) return 'Wiki notes and raw sources are permanent. Supersede a note (status: superseded, superseded_by: "[[New note]]") instead of deleting or moving it.';
+    if (segs.some(s => DESTRUCTIVE.test(s) || DESTRUCTIVE_ARG.test(bare(s))) && (PROTECTED.test(cmd) || protectedTarget(segs, input.cwd))) return 'Wiki notes and raw sources are permanent. Supersede a note (status: superseded, superseded_by: "[[New note]]") instead of deleting or moving it.';
     const vault = vaultPushReason(cmd, input.cwd);
     if (vault) return vault;
     if (segs.some(s => GIT_CLEAN_X.test(bare(s)))) return 'git clean -x/-X would delete ignored vault content (wiki, inbox, records). Remove specific paths instead.';
@@ -774,12 +820,12 @@ function guard(input) {
   }
   const file = ti.file_path || ti.notebook_path;
   if (file && /^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) {
-    const r = rel(file, input.cwd || ROOT);
-    if (r.startsWith(DIR.state + '/')) return `The harness state folder is written only by the harness itself. ${SWITCH_DENIED}`;
-    if (/^\.claude\/harness\/dashboard\.(html|js)$/.test(r)) return 'Customize the dashboard through .claude/dashboard.config.json (the /dashboard-customize skill), then validate it with: node .claude/harness/cli.js dashboard check. Changing the dashboard code itself is adapting the harness: ask the user to turn on edit mode (/harness-edit on).';
-    if (r.startsWith(DIR.raw + '/') && fs.existsSync(path.resolve(ROOT, r))) return 'Raw sources are immutable. Save a new version file next to it instead.';
-    if (r.startsWith(DIR.wiki + '/') && tool === 'Write' && !String(ti.content || '').trim()) return 'Refusing to blank a wiki note. Supersede it instead.';
-    if (agent.startsWith('audit-') && !AUDIT_DIRS.some(d => r.startsWith(d + '/'))) return 'Audits write only to 4 - Archives/audits, 0 - Inbox and 2 - Wiki. Propose harness changes as suggestions.';
+    const r = vaultRel(file, input.cwd || ROOT);
+    if (under(r, DIR.state)) return `The harness state folder is written only by the harness itself. ${SWITCH_DENIED}`;
+    if (/^\.claude\/harness\/dashboard\.(html|js)$/i.test(r)) return 'Customize the dashboard through .claude/dashboard.config.json (the /dashboard-customize skill), then validate it with: node .claude/harness/cli.js dashboard check. Changing the dashboard code itself is adapting the harness: ask the user to turn on edit mode (/harness-edit on).';
+    if (under(r, DIR.raw) && fs.existsSync(path.resolve(input.cwd || ROOT, file))) return 'Raw sources are immutable. Save a new version file next to it instead.';
+    if (under(r, DIR.wiki) && tool === 'Write' && !String(ti.content || '').trim()) return 'Refusing to blank a wiki note. Supersede it instead.';
+    if (agent.startsWith('audit-') && !AUDIT_DIRS.some(d => under(r, d))) return 'Audits write only to 4 - Archives/audits, 0 - Inbox and 2 - Wiki. Propose harness changes as suggestions.';
     if (agent === 'verifier') return 'The verifier never edits files. Report the fix instead.';
   }
   return null;
@@ -1146,7 +1192,7 @@ function dashboardState(records, pending, results = new Map()) {
 
 module.exports = {
   ROOT, DIR, at, rel, today, clip, arr, readText, readJSON, writeFile, writeJSON, append, logError, walk, mdFiles,
-  lock, withLock, lockPath, replaceIfUnchanged, versionOf, appendToSection, reviewNote, vaultPushReason, editMode, setEditMode, editBanner,
+  lock, withLock, lockPath, replaceIfUnchanged, versionOf, appendToSection, reviewNote, vaultPushReason, vaultRel, CASE_INSENSITIVE, editMode, setEditMode, editBanner,
   parseFM, setFM, setFields, wikiIndex, searchWiki, formatHits, lintWiki, snapshotWiki, wikiHistory, snapshotInfo,
   projects, inbox, approvalDetail, lastVerdict, addSource, record, archive, sessionDir, Records, events, eventDetail, totalTokens, brief,
   ensureDashboard, pingDashboard, askDashboard, dashFile, guard, countComments, commentCheck, reportCheck,

@@ -27,6 +27,8 @@ The hooks are the Model Tool Protocol (MTP) layer: deterministic code that runs 
 | Stop | Copies transcripts and snapshots the wiki |
 | Every event | Appended to the session record |
 
+Path checks compare real locations: they follow links (like `/tmp` → `/private/tmp` on macOS) and ignore letter case when the vault's disk does (usually on macOS and Windows), so a link or a differently cased path cannot slip past a guard.
+
 Code: `.claude/harness/hook.js`. Wiring: `.claude/settings.json`. Edit mode (`/harness-edit`) suspends these rules while you adapt the harness; recording continues.
 
 Related: [[How are sessions recorded]]
