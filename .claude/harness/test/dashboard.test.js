@@ -1,0 +1,87 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, execFileSync } = require('child_process');
+
+const VAULT = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-dash-'));
+fs.cpSync(path.resolve(__dirname, '..'), path.join(VAULT, '.claude', 'harness'), { recursive: true, filter: s => path.basename(s) !== 'test' });
+execFileSync('git', ['init', '-q'], { cwd: VAULT });
+const lib = require(path.join(VAULT, '.claude', 'harness', 'lib.js'));
+const ENV = { ...process.env, HARNESS_DASHBOARD: 'off' };
+const W = (rel, text) => { const p = path.join(VAULT, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, text); return p; };
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' }).trim();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function startDashboard() {
+  fs.rmSync(lib.dashFile(), { force: true });
+  const proc = spawn(process.execPath, [path.join(VAULT, '.claude', 'harness', 'dashboard.js')], { env: { ...ENV, HARNESS_PORT: '0' }, stdio: 'ignore' });
+  let info = null;
+  for (let i = 0; i < 100 && !info; i++) { await sleep(100); info = lib.readJSON(lib.dashFile()); }
+  assert.ok(info && info.url, 'dashboard started');
+  const headers = { 'content-type': 'application/json', 'x-harness-token': info.token };
+  return { proc, info, headers, get: p => fetch(info.url + p, { headers }), post: (p, body) => fetch(info.url + p, { method: 'POST', headers, body: JSON.stringify(body) }) };
+}
+
+test.after(() => { try { fs.rmSync(VAULT, { recursive: true, force: true, maxRetries: 5 }); } catch {} });
+
+const PLAN = '1 - Projects/demo/plan.md';
+W(PLAN, '---\ntype: project\ntitle: Demo app\nstatus: review\ncreated: 2026-12-05\nupdated: 2026-12-05\n---\n# Demo app\n\n## Goal\n\nShip the **demo**.\n\n## Milestone evidence\n\n- [x] `npm test` → 12 passed\n- PR https://github.com/example/demo/pull/7\n');
+W('1 - Projects/demo/steps/01-api.md', '---\ntype: step\ntitle: API\nstatus: done\npr: https://github.com/example/demo/pull/5\nbranch: step/01-api\n---\n# API\n\n## Evidence\n\nVERDICT: FAIL\nFIX: add auth\n\nVERDICT: PASS\nCOMMIT: abc\n');
+W('1 - Projects/demo/steps/02-ui.md', '---\ntype: step\ntitle: UI\nstatus: fixing\nattempts: 1\nbranch: step/02-ui\n---\n# UI\n\n## Evidence\n\nVERDICT: FAIL\n');
+W('1 - Projects/demo/steps/03-docs.md', '---\ntype: step\ntitle: Docs\nstatus: done\n---\n# Docs\n');
+W('0 - Inbox/suggestion - cache.md', '---\ntype: suggestion\ntitle: Cache the index\nstatus: open\nsource: audit-tooling\n---\nWhy: lint reparses every note.\n\nEvidence: session 1a2b3c4d at 10:02\n');
+const REPO = path.join(VAULT, '1 - Projects', 'demo', 'repo');
+fs.mkdirSync(REPO, { recursive: true });
+git(REPO, 'init', '-q', '-b', 'main');
+W('1 - Projects/demo/repo/README.md', '# demo\n');
+git(REPO, 'add', '-A');
+git(REPO, 'commit', '-q', '-m', 'init');
+git(REPO, 'checkout', '-q', '-b', 'step/01-api');
+W('1 - Projects/demo/repo/src/api.js', 'module.exports = 1;\n');
+git(REPO, 'add', '-A');
+git(REPO, 'commit', '-q', '-m', 'api');
+git(REPO, 'checkout', '-q', 'main');
+
+test('approval detail shows the plan body, step verdicts, PR links and changed files', () => {
+  let d = lib.approvalDetail(PLAN);
+  assert.equal(d.title, 'Demo app');
+  assert.match(d.body, /## Milestone evidence/);
+  assert.deepEqual(d.steps.map(s => [s.id, s.verdict, s.fromEvidence]), [['01-api', 'PASS', true], ['02-ui', 'FAIL', true], ['03-docs', 'PASS', false]]);
+  assert.equal(d.steps[0].pr, 'https://github.com/example/demo/pull/5');
+  assert.equal(d.diff.target, 'step branches');
+  assert.match(d.diff.stat, /# 01-api \(step\/01-api\)[\s\S]*src\/api\.js/);
+  git(REPO, 'checkout', '-q', '-b', 'integration/demo', 'step/01-api');
+  W('1 - Projects/demo/repo/docs/guide.md', '# guide\n');
+  git(REPO, 'add', '-A');
+  git(REPO, 'commit', '-q', '-m', 'docs');
+  git(REPO, 'checkout', '-q', 'main');
+  d = lib.approvalDetail(PLAN);
+  assert.equal(d.diff.base, 'main');
+  assert.equal(d.diff.target, 'integration/demo');
+  assert.match(d.diff.stat, /^ docs\/guide\.md \| 1 \+\n src\/api\.js +\| 1 \+\n 2 files changed/);
+});
+
+test('approval detail only serves plan, step and inbox files', () => {
+  for (const bad of ['../CLAUDE.md', 'CLAUDE.md', '2 - Wiki/index.md', '1 - Projects/demo/repo/README.md', '1 - Projects/../CLAUDE.md']) assert.equal(lib.approvalDetail(bad), null, bad);
+  const s = lib.approvalDetail('0 - Inbox/suggestion - cache.md');
+  assert.match(s.body, /^Why: lint reparses every note\.[\s\S]*Evidence: session 1a2b3c4d/);
+  assert.equal(s.steps, undefined);
+});
+
+test('dashboard serves approval details on demand with versions in state', { timeout: 30000 }, async () => {
+  const d = await startDashboard();
+  try {
+    const state = await (await d.get('/api/state')).json();
+    const plan = state.approvals.plans.find(p => p.path === PLAN);
+    assert.equal(plan.version, lib.versionOf(fs.readFileSync(path.join(VAULT, PLAN), 'utf8')));
+    assert.equal(plan.steps, 3);
+    assert.ok(state.approvals.suggestions[0].version);
+    const r = await d.get(`/api/detail?path=${encodeURIComponent(PLAN)}`);
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).steps.length, 3);
+    assert.equal((await fetch(`${d.info.url}/api/detail?path=${encodeURIComponent(PLAN)}`)).status, 401);
+    assert.equal((await d.get(`/api/detail?path=${encodeURIComponent('../CLAUDE.md')}`)).status, 404);
+  } finally { d.proc.kill(); }
+});

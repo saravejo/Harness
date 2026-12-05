@@ -62,6 +62,10 @@ function serve() {
         return rebuild();
       }
       if (req.method === 'GET' && p === '/api/state') return send(res, 200, stateJSON);
+      if (req.method === 'GET' && p === '/api/detail') {
+        const d = lib.approvalDetail(url.searchParams.get('path'));
+        return d ? send(res, 200, d) : send(res, 404, { error: 'not an approval file' });
+      }
 
       if (req.method === 'POST' && p === '/api/approvals') {
         const b = await readBody(req);

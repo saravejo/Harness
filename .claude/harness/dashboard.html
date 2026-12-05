@@ -97,6 +97,24 @@ tr:last-child td { border-bottom: 0; }
 .feed { max-height: 420px; overflow: auto; }
 .feed td { padding: 6px 10px 6px 0; font-size: 12px; }
 .feed .txt { word-break: break-word; }
+details.more { margin-top: 8px; }
+details.more > summary { cursor: pointer; color: var(--info); font-size: 13px; list-style: none; display: inline-flex; gap: 6px; align-items: center; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::before { content: '▸'; font-size: 11px; transition: transform .15s; }
+details.more[open] > summary::before { transform: rotate(90deg); }
+details.more > summary:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; border-radius: 4px; }
+.more-body { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); max-height: 460px; overflow: auto; }
+.md h3, .md h4, .md h5, .md h6 { font-size: 13px; margin: 12px 0 4px; }
+.md > :first-child { margin-top: 0; }
+.md p, .md ul, .md ol, .md blockquote { margin: 4px 0 8px; }
+.md ul, .md ol { padding-left: 20px; }
+.md blockquote { border-left: 3px solid var(--line); padding-left: 10px; color: var(--ink-2); }
+.md code { background: var(--surface); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.chk { display: inline-grid; place-items: center; width: 14px; height: 14px; border: 1px solid var(--axis); border-radius: 3px; margin-right: 6px; font-size: 10px; vertical-align: -2px; }
+.chk.on { background: var(--good); border-color: var(--good); color: #fff; }
+.wl { color: var(--info); }
+table.mini td { padding: 6px 10px 6px 0; font-size: 12px; }
+.small { font-size: 11px; }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
 .toast.on { opacity: 1; }
 @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } main { padding: 16px; } header { padding: 12px 16px; } .ttl { max-width: 200px; } }
@@ -151,6 +169,71 @@ function detail(ti) {
   if (ti.file_path) return ti.file_path + (ti.content ? '\n\n' + String(ti.content).slice(0, 400) : ti.new_string ? '\n\n' + String(ti.new_string).slice(0, 400) : '');
   return JSON.stringify(ti, null, 1).slice(0, 600);
 }
+const link = (url, label) => (/^https?:\/\//i.test(url || '') ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(label || url)}</a>` : '');
+function inline(s) {
+  const codes = [];
+  const t = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`)
+    .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, a, b) => `<span class="wl">${b || a}</span>`)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>');
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+function md(src) {
+  const out = [];
+  let para = [], quote = [], table = [], list = null, code = null;
+  const flush = () => {
+    if (para.length) out.push(`<p>${inline(para.join(' '))}</p>`);
+    if (quote.length) out.push(`<blockquote>${inline(quote.join(' '))}</blockquote>`);
+    if (table.length) out.push(`<pre>${esc(table.join('\n'))}</pre>`);
+    if (list) out.push(`</${list}>`);
+    para = []; quote = []; table = []; list = null;
+  };
+  for (const line of String(src || '').replace(/\r/g, '').split('\n')) {
+    if (code) { if (/^\s*(```|~~~)/.test(line)) { out.push(`<pre>${esc(code.join('\n'))}</pre>`); code = null; } else code.push(line); continue; }
+    if (/^\s*(```|~~~)/.test(line)) { flush(); code = []; continue; }
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (h) { flush(); const lv = Math.min(6, h[1].length + 2); out.push(`<h${lv}>${inline(h[2])}</h${lv}>`); continue; }
+    if (/^\s*\|/.test(line)) { if (!table.length) flush(); table.push(line.trim()); continue; }
+    if (/^\s*>/.test(line)) { if (!quote.length) flush(); quote.push(line.replace(/^\s*>\s?/, '')); continue; }
+    const li = /^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/.exec(line);
+    if (li) {
+      const tag = li[1] ? 'ol' : 'ul';
+      if (list !== tag) { flush(); out.push(`<${tag}>`); list = tag; }
+      const t = /^\[( |x|X)\]\s+(.*)$/.exec(li[2]);
+      out.push(`<li>${t ? `<span class="chk${t[1].trim() ? ' on' : ''}" aria-hidden="true">${t[1].trim() ? '✓' : ''}</span>${inline(t[2])}` : inline(li[2])}</li>`);
+      continue;
+    }
+    if (!line.trim()) { flush(); continue; }
+    if (list && /^\s{2,}/.test(line)) { out[out.length - 1] = out[out.length - 1].replace(/<\/li>$/, ` ${inline(line.trim())}</li>`); continue; }
+    if (list || quote.length || table.length) flush();
+    para.push(line.trim());
+  }
+  if (code) out.push(`<pre>${esc(code.join('\n'))}</pre>`);
+  flush();
+  return out.join('');
+}
+const openDetails = new Set();
+const details = new Map();
+function more(path, version, label) {
+  const key = `${path}@${version}`;
+  return `<details class="more" data-path="${esc(path)}" data-key="${esc(key)}"${openDetails.has(path) ? ' open' : ''}><summary>${esc(label)}</summary><div class="more-body">${details.get(key) || '<span class="muted">Loading…</span>'}</div></details>`;
+}
+function verdict(s) {
+  const mark = s.fromEvidence ? '' : '*';
+  if (s.verdict === 'PASS') return status('good', '✓', 'PASS' + mark);
+  if (s.verdict === 'FAIL') return status('critical', '✕', 'FAIL' + mark);
+  return status('', '–', 'no verdict');
+}
+function renderDetail(d) {
+  let h = `<div class="md">${md(d.body) || '<p class="muted">This file has no body.</p>'}</div>`;
+  if (d.steps && d.steps.length) {
+    h += `<div class="sub">Steps · ${d.steps.filter(s => s.verdict === 'PASS').length} of ${d.steps.length} pass</div><table class="mini"><tbody>${d.steps.map(s => `<tr><td>${verdict(s)}</td><td><b>${esc(s.title)}</b><div class="muted mono">${esc(s.id)} · ${esc(s.status)}${s.attempts ? ` · ${esc(s.attempts)} attempt(s)` : ''}</div></td><td>${link(s.pr, 'Open PR') || `<span class="muted mono">${esc(s.branch || 'no PR')}</span>`}</td></tr>`).join('')}</tbody></table>`;
+    if (d.steps.some(s => s.verdict && !s.fromEvidence)) h += '<div class="muted small">* inferred from the step status; its Evidence has no VERDICT line.</div>';
+  }
+  if (d.diff) h += `<div class="sub">Changed files${d.diff.target ? ` · ${esc(d.diff.target)} vs ${esc(d.diff.base)}` : ''}</div>${d.diff.error ? `<div class="muted">${esc(d.diff.error)}</div>` : `<pre>${esc(d.diff.stat || 'No branch with changes yet.')}</pre>`}`;
+  return h;
+}
 
 function tiles(s) {
   const t = s.totals, w = s.wiki;
@@ -165,9 +248,9 @@ function approvals(a) {
   const perms = a.permissions.map(p => `<div class="appr"><div class="main"><span class="pill">${esc(p.tool_name)}</span> <span class="muted">${esc(p.agent_type || 'main')} · session ${esc(short(p.session_id))} · waiting <span data-since="${esc(p.ts)}"></span></span><pre>${esc(detail(p.tool_input))}</pre></div><div class="btns"><button class="btn primary" data-act="perm" data-id="${esc(p.id)}" data-v="allow">Allow</button><button class="btn" data-act="perm" data-id="${esc(p.id)}" data-v="deny">Deny</button></div></div>`);
   const act = (path, from, to, label, primary) => `<button class="btn${primary ? ' primary' : ''}" data-act="file" data-path="${esc(path)}" data-expect="${esc(from)}" data-v="${to}">${label}</button>`;
   const plans = a.plans.map(p => p.status === 'proposed'
-    ? `<div class="appr"><div class="main"><span class="pill">Plan</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div></div><div class="btns">${act(p.path, p.status, 'approved', 'Approve plan', true)}${act(p.path, p.status, 'draft', 'Back to draft')}</div></div>`
-    : `<div class="appr"><div class="main"><span class="pill">Milestone review</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)} · evidence in “Milestone evidence”</div></div><div class="btns">${act(p.path, p.status, 'done', 'Accept milestone', true)}${act(p.path, p.status, 'building', 'Request changes')}</div></div>`);
-  const sugg = a.suggestions.map(s => `<div class="appr"><div class="main"><span class="pill">Suggestion</span> <b>${esc(s.title)}</b> <span class="muted">from ${esc(s.source || 'audit')}</span>${s.prompt ? `<div class="muted mono">${esc(s.prompt)}</div>` : ''}<div class="muted mono">${esc(s.path)}</div></div><div class="btns">${act(s.path, s.status || 'open', 'accepted', 'Accept', true)}${act(s.path, s.status || 'open', 'dismissed', 'Dismiss')}</div></div>`);
+    ? `<div class="appr"><div class="main"><span class="pill">Plan</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div>${more(p.path, p.version, 'Read the plan')}</div><div class="btns">${act(p.path, p.status, 'approved', 'Approve plan', true)}${act(p.path, p.status, 'draft', 'Back to draft')}</div></div>`
+    : `<div class="appr"><div class="main"><span class="pill">Milestone review</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div>${more(p.path, p.version, `Review the evidence: plan, ${p.steps} step(s), PRs and changed files`)}</div><div class="btns">${act(p.path, p.status, 'done', 'Accept milestone', true)}${act(p.path, p.status, 'building', 'Request changes')}</div></div>`);
+  const sugg = a.suggestions.map(s => `<div class="appr"><div class="main"><span class="pill">Suggestion</span> <b>${esc(s.title)}</b> <span class="muted">from ${esc(s.source || 'audit')}</span>${s.prompt ? `<div class="muted mono">${esc(s.prompt)}</div>` : ''}<div class="muted mono">${esc(s.path)}</div>${more(s.path, s.version, 'Why and evidence')}</div><div class="btns">${act(s.path, s.status || 'open', 'accepted', 'Accept', true)}${act(s.path, s.status || 'open', 'dismissed', 'Dismiss')}</div></div>`);
   return `<h2>Approvals <span class="count ${n ? '' : 'zero'}">${n}</span><small>Permission requests wait here while this page is open, then fall back to Claude's own prompt.</small></h2>${n ? [...perms, ...plans, ...sugg].join('') : '<div class="empty">Nothing is waiting for you.</div>'}`;
 }
 
@@ -255,6 +338,22 @@ document.addEventListener('click', async e => {
     toast('Done');
   } catch (err) { toast(err.message); b.disabled = false; }
 });
+
+document.addEventListener('toggle', async e => {
+  const d = e.target;
+  if (!(d instanceof HTMLDetailsElement) || !d.dataset.key) return;
+  if (!d.open) { openDetails.delete(d.dataset.path); return; }
+  openDetails.add(d.dataset.path);
+  const key = d.dataset.key;
+  if (details.has(key)) return;
+  try {
+    const r = await fetch(`/api/detail?path=${encodeURIComponent(d.dataset.path)}`, { headers: { 'x-harness-token': TOKEN } });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    details.set(key, renderDetail(j));
+  } catch (err) { details.set(key, `<span class="muted">Could not load: ${esc(err.message)}</span>`); }
+  document.querySelectorAll('details.more').forEach(el => { if (el.dataset.key === key) el.querySelector('.more-body').innerHTML = details.get(key); });
+}, true);
 
 function connect() {
   const es = new EventSource(`/events?token=${TOKEN}`);

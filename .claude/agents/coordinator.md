@@ -23,7 +23,7 @@ Repeat until every step is `done` or `blocked`:
 1. `CLI steps <project> --ready` lists the steps whose dependencies are done.
 2. Claim each ready step before starting its builder: `CLI set "<step>" status=doing owner=builder --expect status=todo` (on a fix round `--expect status=fixing`). Exit 3 means it was already taken: skip it. Start one builder per claimed step, in parallel, at most 3 at a time, never two steps whose `touches` overlap. Give each the step path, the repo path and any verifier evidence from earlier attempts.
 3. When a builder reports, run `CLI set "<step>" status=verify branch=<branch> commit=<sha> pr=<url> --expect status=doing`, then start a verifier with the step path and that exact commit.
-4. VERDICT PASS → `CLI set "<step>" status=done --expect status=verify`. VERDICT FAIL → append the verifier's EVIDENCE and FIX under `## Evidence`, `CLI set "<step>" status=fixing attempts=<n+1> --expect status=verify`, and start a builder on the same step and branch with that evidence. After 3 failed attempts → `status=blocked`; keep going with the other steps.
+4. Append the verifier's VERDICT, COMMIT and EVIDENCE lines under the step's `## Evidence` for every verdict; the dashboard's milestone review reads them. VERDICT PASS → `CLI set "<step>" status=done --expect status=verify`. VERDICT FAIL → also append its FIX line, `CLI set "<step>" status=fixing attempts=<n+1> --expect status=verify`, and start a builder on the same step and branch with that evidence. After 3 failed attempts → `status=blocked`; keep going with the other steps.
 5. Keep other work moving while fixes run. Never wait idle on one step.
 
 ## 3. Milestone
