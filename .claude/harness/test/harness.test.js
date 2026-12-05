@@ -111,6 +111,38 @@ test('agents never push the vault or open PRs from it, only from project repos',
   assert.match(g('git push'), VAULT_RULE);
 });
 
+test('path guards hold through links and letter case', () => {
+  const LINK = VAULT + '-link';
+  const ALIAS = path.join(VAULT, 'wiki-alias');
+  fs.symlinkSync(VAULT, LINK, 'junction');
+  fs.symlinkSync(path.join(VAULT, '2 - Wiki'), ALIAS, 'junction');
+  try {
+    const g = (tool_name, tool_input, cwd = LINK) => lib.guard({ tool_name, tool_input, cwd });
+    assert.match(g('Write', { file_path: path.join(LINK, '2 - Wiki/x.md'), content: ' ' }), /blank/);
+    assert.match(g('Write', { file_path: path.join(ALIAS, 'x.md'), content: '' }), /blank/);
+    assert.match(g('Edit', { file_path: path.join(LINK, '3 - Resources/raw/source.txt') }), /immutable/);
+    assert.match(g('Write', { file_path: path.join(LINK, '.claude/state/x.json'), content: '{}' }), /written only by the harness/);
+    assert.match(g('Bash', { command: 'rm wiki-alias/questions/Big.md' }), /permanent/);
+    assert.match(g('Bash', { command: 'rm Big.md' }, path.join(LINK, '2 - Wiki', 'questions')), /permanent/);
+    assert.match(g('Bash', { command: 'git push' }), /local vault/);
+    assert.equal(g('Write', { file_path: path.join(LINK, '1 - Projects/demo/repo/a.js'), content: 'x' }), null);
+    assert.equal(g('Bash', { command: 'rm "1 - Projects/demo/repo/a.js"' }), null);
+  } finally {
+    fs.rmSync(ALIAS, { force: true });
+    fs.rmSync(LINK, { force: true });
+  }
+  const g = (tool_name, tool_input) => !!lib.guard({ tool_name, tool_input, cwd: VAULT });
+  const flip = p => path.join(VAULT, p.toUpperCase());
+  assert.equal(g('Write', { file_path: flip('2 - Wiki/x.md'), content: ' ' }), lib.CASE_INSENSITIVE);
+  assert.equal(g('Edit', { file_path: flip('3 - Resources/raw/source.txt') }), lib.CASE_INSENSITIVE);
+  assert.equal(g('Write', { file_path: flip('.claude/state/x.json'), content: '{}' }), lib.CASE_INSENSITIVE);
+  if (!lib.CASE_INSENSITIVE) return;
+  const hookAs = path.join(VAULT.toUpperCase(), '.claude', 'harness', 'hook.js');
+  const pre = tool => JSON.parse(spawnSync(process.execPath, [hookAs, 'PreToolUse'], { input: JSON.stringify({ session_id: 's-case', cwd: VAULT, ...tool }), env: ENV, encoding: 'utf8' }).stdout || 'null');
+  assert.match(pre({ tool_name: 'Bash', tool_input: { command: 'git push' } }).hookSpecificOutput.permissionDecisionReason, /local vault/);
+  assert.match(pre({ tool_name: 'Write', tool_input: { file_path: path.join(VAULT, '2 - Wiki/x.md'), content: '' } }).hookSpecificOutput.permissionDecisionReason, /blank/);
+});
+
 test('edit mode suspends the rules, and only the user can switch it', () => {
   const CLI = path.join(VAULT, '.claude', 'harness', 'cli.js');
   const g = (tool_name, tool_input, agent_type) => lib.guard({ tool_name, tool_input, agent_type, cwd: VAULT });
