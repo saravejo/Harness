@@ -45,6 +45,8 @@ const USAGE = `Harness CLI (deterministic tools)
   dashboard                              start the dashboard if needed and print its URL
   dashboard init | config | check        create .claude/dashboard.config.json, print the effective layout,
                                          or validate it and test every widget (exit 1 on problems)
+  doctor [--quick] [--json]              check this machine: Node, hooks firing, git, gh, Chrome, npx, dashboard, tests;
+                                         prints the fix for each problem (--quick skips the tests; exit 1 on ✕)
   edit [on|off|status]                   harness edit mode: suspends the harness rules while you adapt the harness
                                          (no argument toggles; only you can turn it on, agents are blocked)`;
 
@@ -161,6 +163,11 @@ async function main() {
       if (sub) return 'usage: dashboard [init|config|check]';
       const d = await lib.ensureDashboard();
       return d ? d.url : 'dashboard failed to start';
+    }
+    case 'doctor': {
+      const r = await require('./doctor').doctor({ quick: Boolean(flags.quick) });
+      if (r.failures) process.exitCode = 1;
+      return json ? r : r.text;
     }
     case 'edit': {
       const want = { on: true, off: false, status: undefined }[args[0]];
