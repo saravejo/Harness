@@ -97,6 +97,11 @@ tr:last-child td { border-bottom: 0; }
 .feed { max-height: 420px; overflow: auto; }
 .feed td { padding: 6px 10px 6px 0; font-size: 12px; }
 .feed .txt { word-break: break-word; }
+.appr { flex-wrap: wrap; }
+.fb { flex-basis: 100%; display: grid; gap: 8px; }
+.fb textarea { width: 100%; font: inherit; font-size: 13px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--axis); background: var(--surface); color: var(--ink); resize: vertical; min-height: 64px; }
+.fb textarea:focus { outline: 2px solid var(--info); outline-offset: 1px; }
+.fb .btns { align-items: center; flex-wrap: wrap; }
 details.more { margin-top: 8px; }
 details.more > summary { cursor: pointer; color: var(--info); font-size: 13px; list-style: none; display: inline-flex; gap: 6px; align-items: center; }
 details.more > summary::-webkit-details-marker { display: none; }
@@ -242,15 +247,21 @@ function tiles(s) {
     .map(([v, l]) => `<div class="tile"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('');
 }
 
+let editing = null;
+const drafts = {};
+const feedback = key => `<div class="fb"><textarea id="fb" data-draft="${esc(key)}" rows="3" placeholder="Why / what should the agent change?" aria-label="Why / what should the agent change?">${esc(drafts[key] || '')}</textarea><div class="btns"><button class="btn primary" data-act="send">${esc(editing.label)}</button><button class="btn" data-act="cancel">Cancel</button><span class="muted small">Ctrl+Enter sends · Esc cancels</span></div></div>`;
+const card = (key, main, buttons) => `<div class="appr"><div class="main">${main}</div>${editing && editing.key === key ? feedback(key) : `<div class="btns">${buttons}</div>`}</div>`;
 function approvals(a) {
   const n = a.permissions.length + a.plans.length + a.suggestions.length;
-  document.title = n ? `(${n}) Harness` : 'Harness';
-  const perms = a.permissions.map(p => `<div class="appr"><div class="main"><span class="pill">${esc(p.tool_name)}</span> <span class="muted">${esc(p.agent_type || 'main')} · session ${esc(short(p.session_id))} · waiting <span data-since="${esc(p.ts)}"></span></span><pre>${esc(detail(p.tool_input))}</pre></div><div class="btns"><button class="btn primary" data-act="perm" data-id="${esc(p.id)}" data-v="allow">Allow</button><button class="btn" data-act="perm" data-id="${esc(p.id)}" data-v="deny">Deny</button></div></div>`);
+  const perms = a.permissions.map(p => card(`perm:${p.id}`,
+    `<span class="pill">${esc(p.tool_name)}</span> <span class="muted">${esc(p.agent_type || 'main')} · session ${esc(short(p.session_id))} · waiting <span data-since="${esc(p.ts)}"></span>${p.held ? ' · held for your answer' : ''}</span><pre>${esc(detail(p.tool_input))}</pre>`,
+    `<button class="btn primary" data-act="perm" data-id="${esc(p.id)}" data-v="allow">Allow</button><button class="btn" data-act="ask" data-kind="perm" data-key="perm:${esc(p.id)}" data-id="${esc(p.id)}" data-v="deny">Deny</button>`));
   const act = (path, from, to, label, primary) => `<button class="btn${primary ? ' primary' : ''}" data-act="file" data-path="${esc(path)}" data-expect="${esc(from)}" data-v="${to}">${label}</button>`;
+  const ask = (path, from, to, label) => `<button class="btn" data-act="ask" data-kind="file" data-key="file:${esc(path)}" data-path="${esc(path)}" data-expect="${esc(from)}" data-v="${to}">${label}</button>`;
   const plans = a.plans.map(p => p.status === 'proposed'
-    ? `<div class="appr"><div class="main"><span class="pill">Plan</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div>${more(p.path, p.version, 'Read the plan')}</div><div class="btns">${act(p.path, p.status, 'approved', 'Approve plan', true)}${act(p.path, p.status, 'draft', 'Back to draft')}</div></div>`
-    : `<div class="appr"><div class="main"><span class="pill">Milestone review</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div>${more(p.path, p.version, `Review the evidence: plan, ${p.steps} step(s), PRs and changed files`)}</div><div class="btns">${act(p.path, p.status, 'done', 'Accept milestone', true)}${act(p.path, p.status, 'building', 'Request changes')}</div></div>`);
-  const sugg = a.suggestions.map(s => `<div class="appr"><div class="main"><span class="pill">Suggestion</span> <b>${esc(s.title)}</b> <span class="muted">from ${esc(s.source || 'audit')}</span>${s.prompt ? `<div class="muted mono">${esc(s.prompt)}</div>` : ''}<div class="muted mono">${esc(s.path)}</div>${more(s.path, s.version, 'Why and evidence')}</div><div class="btns">${act(s.path, s.status || 'open', 'accepted', 'Accept', true)}${act(s.path, s.status || 'open', 'dismissed', 'Dismiss')}</div></div>`);
+    ? card(`file:${p.path}`, `<span class="pill">Plan</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div>${more(p.path, p.version, 'Read the plan')}`, `${act(p.path, p.status, 'approved', 'Approve plan', true)}${ask(p.path, p.status, 'draft', 'Back to draft')}`)
+    : card(`file:${p.path}`, `<span class="pill">Milestone review</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div>${more(p.path, p.version, `Review the evidence: plan, ${p.steps} step(s), PRs and changed files`)}`, `${act(p.path, p.status, 'done', 'Accept milestone', true)}${ask(p.path, p.status, 'building', 'Request changes')}`));
+  const sugg = a.suggestions.map(s => card(`file:${s.path}`, `<span class="pill">Suggestion</span> <b>${esc(s.title)}</b> <span class="muted">from ${esc(s.source || 'audit')}</span>${s.prompt ? `<div class="muted mono">${esc(s.prompt)}</div>` : ''}<div class="muted mono">${esc(s.path)}</div>${more(s.path, s.version, 'Why and evidence')}`, `${act(s.path, s.status || 'open', 'accepted', 'Accept', true)}${act(s.path, s.status || 'open', 'dismissed', 'Dismiss')}`));
   return `<h2>Approvals <span class="count ${n ? '' : 'zero'}">${n}</span><small>Permission requests wait here while this page is open, then fall back to Claude's own prompt.</small></h2>${n ? [...perms, ...plans, ...sugg].join('') : '<div class="empty">Nothing is waiting for you.</div>'}`;
 }
 
@@ -317,8 +328,10 @@ function feed(list) {
 function paint(id, html) { const el = $(id); if (el._html !== html) { el.innerHTML = html; el._html = html; } }
 function render() {
   if (!state || !state.totals) return;
+  const waiting = state.approvals.permissions.length + state.approvals.plans.length + state.approvals.suggestions.length;
+  document.title = waiting ? `(${waiting}) Harness` : 'Harness';
   paint('tiles', tiles(state));
-  paint('approvals', approvals(state.approvals));
+  if (!editing) paint('approvals', approvals(state.approvals));
   paint('tasks', tasks(state.projects));
   paint('sessions', sessions(state.sessions));
   paint('wiki', wiki(state.wiki, state.inbox));
@@ -327,16 +340,47 @@ function render() {
   document.querySelectorAll('[data-since]').forEach(el => { el.textContent = ago(el.dataset.since); });
 }
 
+const repaintApprovals = () => { if (state && state.approvals) paint('approvals', approvals(state.approvals)); };
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
+  const act = b.dataset.act;
   try {
-    if (b.dataset.act === 'copy') { await navigator.clipboard.writeText(b.dataset.text); toast('Copied — paste it into Claude'); return; }
+    if (act === 'copy') { await navigator.clipboard.writeText(b.dataset.text); toast('Copied — paste it into Claude'); return; }
+    if (act === 'ask') {
+      editing = { key: b.dataset.key, kind: b.dataset.kind, id: b.dataset.id, path: b.dataset.path, to: b.dataset.v, expect: b.dataset.expect, label: b.textContent };
+      repaintApprovals();
+      const t = $('fb');
+      if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+      if (editing.kind === 'perm') post(`/api/approvals/${editing.id}/hold`, {}).catch(() => {});
+      return;
+    }
+    if (act === 'cancel') { editing = null; repaintApprovals(); return; }
     b.disabled = true;
-    if (b.dataset.act === 'perm') await post(`/api/approvals/${b.dataset.id}`, { decision: b.dataset.v });
-    if (b.dataset.act === 'file') await post('/api/action', { path: b.dataset.path, status: b.dataset.v, expect: b.dataset.expect });
+    if (act === 'send') {
+      const ed = editing, text = (drafts[ed.key] || '').trim();
+      if (ed.kind === 'perm') await post(`/api/approvals/${ed.id}`, { decision: 'deny', message: text });
+      else await post('/api/action', { path: ed.path, status: ed.to, expect: ed.expect, note: text });
+      delete drafts[ed.key];
+      editing = null;
+      repaintApprovals();
+      toast(text ? 'Sent with your note' : 'Done');
+      return;
+    }
+    if (act === 'perm') await post(`/api/approvals/${b.dataset.id}`, { decision: b.dataset.v });
+    if (act === 'file') await post('/api/action', { path: b.dataset.path, status: b.dataset.v, expect: b.dataset.expect });
     toast('Done');
-  } catch (err) { toast(err.message); b.disabled = false; }
+  } catch (err) {
+    toast(err.message);
+    b.disabled = false;
+    if (act === 'send' && /answered|timed out|changed/.test(err.message)) { editing = null; repaintApprovals(); }
+  }
+});
+document.addEventListener('input', e => { const k = e.target.dataset && e.target.dataset.draft; if (k) drafts[k] = e.target.value; });
+document.addEventListener('keydown', e => {
+  if (!e.target.dataset || !e.target.dataset.draft) return;
+  if (e.key === 'Escape') { editing = null; repaintApprovals(); }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { const s = document.querySelector('.fb [data-act="send"]'); if (s) s.click(); }
 });
 
 document.addEventListener('toggle', async e => {

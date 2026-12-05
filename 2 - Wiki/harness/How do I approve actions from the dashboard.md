@@ -21,6 +21,8 @@ Run `/dashboard` (it also starts with each session) and open the URL, by default
 
 Each card opens to show what you are approving, without leaving the page: the plan's full text, a suggestion's why and evidence, and for a milestone every step's PASS or FAIL verdict, its PR link and the changed files (`git diff --stat`).
 
+Deny, Back to draft and Request changes ask "Why / what should the agent change?". A deny reason goes straight back to Claude as the tool's denial message, and the request is held while you type. Plan and milestone feedback is appended to `plan.md` under `## Review notes`.
+
 Every decision is recorded in the session's events. The server listens on 127.0.0.1 only and needs a per-run token, so other websites cannot approve anything.
 
 Related: [[How does the build pipeline work]]

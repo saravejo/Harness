@@ -85,3 +85,71 @@ test('dashboard serves approval details on demand with versions in state', { tim
     assert.equal((await d.get(`/api/detail?path=${encodeURIComponent('../CLAUDE.md')}`)).status, 404);
   } finally { d.proc.kill(); }
 });
+
+const http = require('http');
+const HOOK = path.join(VAULT, '.claude', 'harness', 'hook.js');
+const viewer = info => new Promise(r => http.get(`${info.url}/events?token=${info.token}`, { agent: false }, res => { res.on('error', () => {}); r(res); }).on('error', () => {}));
+function askHook(input, wait) {
+  const proc = spawn(process.execPath, [HOOK, 'PermissionRequest'], { env: { ...ENV, HARNESS_APPROVAL_WAIT: String(wait) } });
+  let out = '';
+  proc.stdout.on('data', c => { out += c; });
+  proc.stdin.end(JSON.stringify(input));
+  return new Promise(r => proc.on('close', () => r(out ? JSON.parse(out) : null)));
+}
+async function pendingFor(d, command) {
+  for (let i = 0; i < 50; i++) {
+    const p = (await (await d.get('/api/state')).json()).approvals.permissions.find(x => x.tool_input.command === command);
+    if (p) return p;
+    await sleep(100);
+  }
+  throw new Error(`no pending approval for ${command}`);
+}
+
+test('notes are appended under their section without touching the rest', () => {
+  const note = '- 2026-12-05 10:00 · review → building · add pagination';
+  assert.equal(lib.appendToSection('# P\n\nBody\n', 'Review notes', note), `# P\n\nBody\n\n## Review notes\n\n${note}\n`);
+  assert.equal(lib.appendToSection('# P\n\n## Review notes\n\n- old\n\n## Next\n\ntext\n', 'Review notes', note), `# P\n\n## Review notes\n\n- old\n${note}\n\n## Next\n\ntext\n`);
+  assert.equal(lib.appendToSection('# P\n\n## Review notes\n', 'Review notes', note), `# P\n\n## Review notes\n\n${note}\n`);
+  assert.match(lib.reviewNote('review', 'building', 'first line\nsecond line'), /^- \d{4}-\d\d-\d\d \d\d:\d\d · review → building · first line\n  second line$/);
+});
+
+test('a deny reason reaches Claude, and opening the reason box holds the request', { timeout: 30000 }, async () => {
+  const d = await startDashboard();
+  const sse = await viewer(d.info);
+  try {
+    const asked = askHook({ session_id: 's-fb', agent_type: 'builder', tool_name: 'Bash', tool_input: { command: 'rm -rf build' } }, 10);
+    const p = await pendingFor(d, 'rm -rf build');
+    assert.equal((await d.post(`/api/approvals/${p.id}`, { decision: 'deny', message: 'Use npm run clean instead.' })).status, 200);
+    const out = await asked;
+    assert.equal(out.hookSpecificOutput.decision.behavior, 'deny');
+    assert.equal(out.hookSpecificOutput.decision.message, 'Denied on the harness dashboard: Use npm run clean instead.');
+    assert.ok(fs.readFileSync(path.join(lib.sessionDir('s-fb'), 'events.jsonl'), 'utf8').includes('"message":"Use npm run clean instead."'));
+
+    const held = askHook({ session_id: 's-fb', tool_name: 'Bash', tool_input: { command: 'git push' } }, 1);
+    const q = await pendingFor(d, 'git push');
+    assert.equal((await d.post(`/api/approvals/${q.id}/hold`, {})).status, 200);
+    await sleep(1800);
+    assert.equal((await d.post(`/api/approvals/${q.id}`, { decision: 'deny', message: 'Open a PR.' })).status, 200);
+    assert.equal((await held).hookSpecificOutput.decision.message, 'Denied on the harness dashboard: Open a PR.');
+  } finally { sse.destroy(); d.proc.kill(); }
+});
+
+test('rejecting a plan or milestone appends the feedback under Review notes', { timeout: 30000 }, async () => {
+  const rel = '1 - Projects/feedback/plan.md';
+  W(rel, '---\ntype: project\ntitle: Feedback\nstatus: review\n---\n# Feedback\n\n## Milestone evidence\n\n- tests pass\n');
+  const d = await startDashboard();
+  try {
+    assert.equal((await d.post('/api/action', { path: rel, status: 'building', expect: 'review', note: 'Add pagination to /tasks.\nKeep the API stable.' })).status, 200);
+    let text = fs.readFileSync(path.join(VAULT, rel), 'utf8');
+    assert.match(text, /status: building/);
+    assert.match(text, /## Milestone evidence\n\n- tests pass\n\n## Review notes\n\n- \d{4}-\d\d-\d\d \d\d:\d\d · review → building · Add pagination to \/tasks\.\n  Keep the API stable\.\n$/);
+    const stale = await d.post('/api/action', { path: rel, status: 'building', expect: 'review', note: 'second note' });
+    assert.equal(stale.status, 409);
+    assert.doesNotMatch(fs.readFileSync(path.join(VAULT, rel), 'utf8'), /second note/);
+    lib.setFields(rel, { status: 'review' });
+    assert.equal((await d.post('/api/action', { path: rel, status: 'building', expect: 'review', note: 'Fix the flaky test.' })).status, 200);
+    text = fs.readFileSync(path.join(VAULT, rel), 'utf8');
+    assert.equal((text.match(/^## Review notes$/gm) || []).length, 1);
+    assert.match(text, /Keep the API stable\.\n- [^\n]+ · review → building · Fix the flaky test\.\n$/);
+  } finally { d.proc.kill(); }
+});
