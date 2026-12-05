@@ -79,6 +79,15 @@ node .claude/harness/cli.js
 - Environment variables: `HARNESS_DASHBOARD=off` (no auto-start), `HARNESS_PORT` (default 4317), `HARNESS_APPROVAL_WAIT` (seconds a permission request waits on an open dashboard, default 45, `0` turns it off), `HARNESS_ATOMIC_WORDS` (note size that lint flags, default 400).
 - Maintaining the harness template itself: run `git config harness.allowPush true` in your clone so agents may push it and open PRs. Nobody else needs this.
 
+## Adapting the harness
+
+To change the harness itself (hooks, agents, skills, folders, docs), turn on **edit mode**. It suspends the harness rules (guards, comment policy, report contracts, wiki injection and the push guard) so nothing gets in your way. Recording and wiki snapshots keep running.
+
+- In Claude Code: `/harness-edit on`, then `/harness-edit off` when you are done (`/harness-edit` alone toggles).
+- In a terminal: `node .claude/harness/cli.js edit on|off|status`.
+
+Only you can switch it: agents are blocked from turning it on. While it is on, each session starts with a reminder and the dashboard shows an "Edit mode" badge.
+
 ## Tests
 
 ```powershell
