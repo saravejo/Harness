@@ -54,6 +54,13 @@ test('guards enforce wiki persistence and PI agent git rules', () => {
   assert.match(g('PowerShell', { command: "Remove-Item -Recurse '2 - Wiki'" }), /permanent/);
   assert.match(g('Bash', { command: 'git clean -fdx' }), /git clean/);
   assert.equal(g('Bash', { command: 'git clean -fd' }), null);
+  assert.equal(g('Bash', { command: "cat > body.md <<'EOF'\nguards block `git clean -x` and rm on 2 - Wiki\nEOF\ngh pr create --body-file body.md" }), null, 'heredoc bodies are data');
+  assert.equal(g('PowerShell', { command: "git commit -m @'\nrm \"2 - Wiki/a.md\"\n'@" }), null, 'here-strings are data');
+  assert.equal(g('Bash', { command: 'git commit -m "docs: explain git clean -x and rm in 2 - Wiki"' }), null);
+  assert.match(g('Bash', { command: 'cd "2 - Wiki" && rm old.md' }), /permanent/);
+  assert.match(g('Bash', { command: 'find "2 - Wiki" -name "*.md" -delete' }), /permanent/);
+  assert.match(g('Bash', { command: 'ls "2 - Wiki"/*.md | xargs rm' }), /permanent/);
+  assert.equal(g('Bash', { command: 'ls "2 - Wiki" | grep rm' }), null);
   assert.match(g('Bash', { command: 'rm -rf dist && ls "2 - Wiki"' }), /permanent/, 'conservative: a destructive verb next to a protected path is denied');
   assert.match(g('Bash', { command: 'mv "0 - Inbox/a.pdf" "3 - Resources/raw/a.pdf"' }), /permanent/, 'sources enter raw only through cli.js source add');
   assert.equal(g('Bash', { command: 'node .claude/harness/cli.js source add "0 - Inbox/a.pdf" --move' }), null);

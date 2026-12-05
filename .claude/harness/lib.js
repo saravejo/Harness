@@ -506,7 +506,10 @@ async function askDashboard(input) {
   return null;
 }
 
-const DESTRUCTIVE = /(^|[\s;&|(])(rm|rmdir|del|erase|rd|unlink|shred|mv|move|ren|rename|Remove-Item|Move-Item|Rename-Item|ri|mi|rni)(\s|$)|\bgit\s+(rm|mv)\b/i;
+const AT_CMD = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:sudo\s+)?`;
+const DESTRUCTIVE = new RegExp(`${AT_CMD}(?:rm|rmdir|del|erase|rd|unlink|shred|mv|move|ren|rename|Remove-Item|Move-Item|Rename-Item|ri|mi|rni|git\\s+(?:rm|mv))(?:\\s|$)|\\bxargs\\s+rm\\b|-exec\\s+rm\\b|\\s-delete\\b`, 'i');
+const GIT_CLEAN_X = new RegExp(`${AT_CMD}git\\s+clean\\b[^;&|\\n]*\\s-\\w*[xX]`);
+const stripData = cmd => cmd.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, '<<data').replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, '@data@');
 const PROTECTED = /2(\\ | )-(\\ | )Wiki|3(\\ | )-(\\ | )Resources[\\/]+raw/i;
 const PI_AGENTS = new Set(['coordinator', 'builder', 'verifier']);
 const AUDIT_DIRS = [DIR.audits, DIR.inbox, DIR.wiki];
@@ -514,12 +517,12 @@ function guard(input) {
   const tool = input.tool_name || '';
   const ti = input.tool_input || {};
   const agent = input.agent_type || '';
-  const cmd = typeof ti.command === 'string' ? ti.command : '';
+  const cmd = typeof ti.command === 'string' ? stripData(ti.command) : '';
   if (cmd) {
     if (DESTRUCTIVE.test(cmd) && PROTECTED.test(cmd)) return 'Wiki notes and raw sources are permanent. Supersede a note (status: superseded, superseded_by: "[[New note]]") instead of deleting or moving it.';
-    if (/\bgit\s+clean\b[^;&|\n]*\s-\w*[xX]/.test(cmd)) return 'git clean -x/-X would delete ignored vault content (wiki, inbox, records). Remove specific paths instead.';
+    if (GIT_CLEAN_X.test(cmd)) return 'git clean -x/-X would delete ignored vault content (wiki, inbox, records). Remove specific paths instead.';
     if (PI_AGENTS.has(agent)) {
-      const push = cmd.split(/\bgit\s+push\b/)[1];
+      const push = cmd.split(new RegExp(`${AT_CMD}git\\s+push\\b`))[1];
       if (push !== undefined && /\s(--force|-f)(\s|$)/.test(push)) return 'No force push. Use --force-with-lease on your own step branch if history must change.';
       if (push !== undefined && /\s(\S+:)?(main|master)(\s|$)/.test(push)) return 'Never push to main/master. Push the step branch and open a PR (one verifiable outcome per PR).';
       if (/--no-verify\b/.test(cmd)) return 'Do not skip hooks with --no-verify. Fix the failing check.';
