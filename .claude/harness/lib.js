@@ -137,7 +137,23 @@ function setFM(text, fields) {
   }
   return `---\n${head}\n---\n${body}`;
 }
-function setFields(file, fields, { expect = {}, ifVersion } = {}) {
+const escapeRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function appendToSection(text, heading, block) {
+  const m = new RegExp(`^##[ \\t]+${escapeRe(heading)}[ \\t]*$`, 'm').exec(text);
+  if (!m) return `${text.replace(/\s*$/, '')}\n\n## ${heading}\n\n${block}\n`;
+  const start = m.index + m[0].length;
+  const next = /^#{1,2}[ \t]/m.exec(text.slice(start));
+  const end = next ? start + next.index : text.length;
+  const body = text.slice(start, end).replace(/\s*$/, '');
+  return `${text.slice(0, start)}${body ? body + '\n' : '\n\n'}${block}\n${next ? '\n' + text.slice(end) : ''}`;
+}
+function reviewNote(from, to, text) {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const lines = String(text).trim().split(/\r?\n/).map(l => l.trimEnd());
+  return `- ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} · ${from || '?'} → ${to} · ${lines[0]}${lines.slice(1).map(l => `\n  ${l}`).join('')}`;
+}
+function setFields(file, fields, { expect = {}, ifVersion, append } = {}) {
   const p = path.resolve(ROOT, file);
   const r = rel(p);
   return withLock(`file-${versionOf(r.toLowerCase())}`, () => {
@@ -148,7 +164,8 @@ function setFields(file, fields, { expect = {}, ifVersion } = {}) {
       const data = parseFM(text).data;
       const bad = Object.entries(expect).filter(([k, v]) => String(data[k] ?? '') !== String(v));
       if (bad.length) throw fail('ESTALE', `${r} changed: expected ${bad.map(([k, v]) => `${k}=${v}`).join(', ')} but found ${bad.map(([k]) => `${k}=${data[k] ?? ''}`).join(', ')}. Re-read it, then retry.`);
-      const next = setFM(text, { ...fields, updated: fields.updated || today() });
+      let next = setFM(text, { ...fields, updated: fields.updated || today() });
+      if (append) next = appendToSection(next, append.heading, append.text);
       if (replaceIfUnchanged(p, text, next)) return { path: r, version: versionOf(next) };
     }
     throw fail('ESTALE', `${r} keeps changing under concurrent edits; retry later.`);
@@ -620,7 +637,7 @@ async function askDashboard(input) {
     const { session_id, agent_type, tool_name, tool_input, cwd, permission_suggestions } = input;
     const made = await (await fetch(`${d.url}/api/approvals`, { method: 'POST', headers, body: JSON.stringify({ session_id, agent_type, tool_name, tool_input, cwd, permission_suggestions }), signal: AbortSignal.timeout(1500) })).json();
     if (!made.id) return null;
-    const r = await (await fetch(`${d.url}/api/approvals/${made.id}/wait?seconds=${wait}`, { headers, signal: AbortSignal.timeout((wait + 5) * 1000) })).json();
+    const r = await (await fetch(`${d.url}/api/approvals/${made.id}/wait?seconds=${wait}`, { headers, signal: AbortSignal.timeout(115e3) })).json();
     if (r.decision === 'allow') return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } };
     if (r.decision === 'deny') return { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'deny', message: r.message || 'Denied from the harness dashboard.' } } };
   } catch {}
@@ -859,7 +876,7 @@ function dashboardState(records, pending) {
 
 module.exports = {
   ROOT, DIR, at, rel, today, clip, arr, readText, readJSON, writeFile, writeJSON, append, logError, walk, mdFiles,
-  lock, withLock, lockPath, replaceIfUnchanged, versionOf,
+  lock, withLock, lockPath, replaceIfUnchanged, versionOf, appendToSection, reviewNote,
   parseFM, setFM, setFields, wikiIndex, searchWiki, formatHits, lintWiki, snapshotWiki, wikiHistory, snapshotInfo,
   projects, inbox, approvalDetail, lastVerdict, addSource, record, archive, sessionDir, Records, events, totalTokens, brief,
   ensureDashboard, pingDashboard, askDashboard, dashFile, guard, countComments, commentCheck, reportCheck,

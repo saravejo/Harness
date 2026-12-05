@@ -12,6 +12,8 @@ One folder per active project:
 3. Run `/build <name>`. The coordinator splits the plan into steps, builders work in parallel on their own branches and PRs, and the verifier tests each PR and then the combined result.
 4. Read the milestone evidence and accept it on the dashboard. Move finished projects to `4 - Archives/`.
 
+"Back to draft" and "Request changes" on the dashboard ask what should change; your answer is appended to `plan.md` under `## Review notes`, which the coordinator reads first.
+
 `plan.md` template:
 
     ---

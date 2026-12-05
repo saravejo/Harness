@@ -44,6 +44,13 @@ function serve() {
     approvals.delete(a.id);
     rebuild(true);
   };
+  const MAX_HOLD = 110e3;
+  const arm = (a, until) => {
+    a.deadline = Math.min(a.start + MAX_HOLD, until);
+    clearTimeout(a.timer);
+    a.timer = setTimeout(() => settle(a, null), Math.max(0, a.deadline - Date.now()));
+  };
+  const reason = s => (typeof s === 'string' ? s.trim().slice(0, 4000) : '');
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -70,9 +77,9 @@ function serve() {
       if (req.method === 'POST' && p === '/api/approvals') {
         const b = await readBody(req);
         if (!clients.size) return send(res, 200, { id: null, viewers: 0 });
-        const a = { id: crypto.randomUUID(), ts: new Date().toISOString(), session_id: b.session_id || '', agent_type: b.agent_type || '', tool_name: b.tool_name || '', tool_input: b.tool_input || {}, cwd: b.cwd || '', waiters: [], timer: null };
+        const a = { id: crypto.randomUUID(), ts: new Date().toISOString(), start: Date.now(), session_id: b.session_id || '', agent_type: b.agent_type || '', tool_name: b.tool_name || '', tool_input: b.tool_input || {}, cwd: b.cwd || '', waiters: [], timer: null };
         approvals.set(a.id, a);
-        a.timer = setTimeout(() => settle(a, null), 120e3);
+        arm(a, a.start + MAX_HOLD);
         rebuild(true);
         return send(res, 200, { id: a.id, viewers: clients.size });
       }
@@ -80,12 +87,20 @@ function serve() {
       if (req.method === 'GET' && m) {
         const a = approvals.get(m[1]);
         if (!a) return send(res, 200, { decision: null });
-        const secs = Math.min(600, Math.max(1, Number(url.searchParams.get('seconds')) || 45));
+        const secs = Math.max(1, Number(url.searchParams.get('seconds')) || 45);
         a.waiters.push(res);
-        clearTimeout(a.timer);
-        a.timer = setTimeout(() => settle(a, null), secs * 1000);
+        if (!a.held) arm(a, Date.now() + secs * 1000);
         res.on('close', () => { if (approvals.has(a.id) && !res.writableEnded) settle(a, null); });
         return;
+      }
+      m = /^\/api\/approvals\/([\w-]+)\/hold$/.exec(p);
+      if (req.method === 'POST' && m) {
+        const a = approvals.get(m[1]);
+        if (!a) return send(res, 404, { error: 'This request was already answered or timed out.' });
+        a.held = true;
+        arm(a, Date.now() + 90e3);
+        rebuild(true);
+        return send(res, 200, { ok: true, deadline: a.deadline });
       }
       m = /^\/api\/approvals\/([\w-]+)$/.exec(p);
       if (req.method === 'POST' && m) {
@@ -93,8 +108,9 @@ function serve() {
         const b = await readBody(req);
         if (!a) return send(res, 404, { error: 'This request was already answered or timed out.' });
         if (!['allow', 'deny'].includes(b.decision)) return send(res, 400, { error: 'decision must be allow or deny' });
-        note(a.session_id, { agent_type: a.agent_type, tool_name: a.tool_name, tool_input: a.tool_input, decision: b.decision });
-        settle(a, b.decision, b.decision === 'deny' ? 'Denied from the harness dashboard.' : '');
+        const why = b.decision === 'deny' ? reason(b.message) : '';
+        note(a.session_id, { agent_type: a.agent_type, tool_name: a.tool_name, tool_input: a.tool_input, decision: b.decision, message: why });
+        settle(a, b.decision, b.decision === 'deny' ? (why ? `Denied on the harness dashboard: ${why}` : 'Denied from the harness dashboard.') : '');
         return send(res, 200, { ok: true });
       }
       if (req.method === 'POST' && p === '/api/action') {
@@ -105,14 +121,18 @@ function serve() {
         const text = lib.readText(lib.at(r));
         if (text === null) return send(res, 404, { error: 'file not found' });
         if (rule.type && lib.parseFM(text).data.type !== rule.type) return send(res, 400, { error: 'wrong note type' });
+        const why = reason(b.note);
         try {
-          lib.setFields(r, { status: b.status }, { expect: typeof b.expect === 'string' ? { status: b.expect } : {} });
+          lib.setFields(r, { status: b.status }, {
+            expect: typeof b.expect === 'string' ? { status: b.expect } : {},
+            append: why ? { heading: 'Review notes', text: lib.reviewNote(b.expect, b.status, why) } : undefined,
+          });
         } catch (e) {
           if (e.code !== 'ESTALE' && e.code !== 'ELOCKED') throw e;
           rebuild(true);
           return send(res, e.code === 'ESTALE' ? 409 : 503, { error: e.message });
         }
-        note('_dashboard', { path: r, decision: b.status, expected: b.expect || '' });
+        note('_dashboard', { path: r, decision: b.status, expected: b.expect || '', message: why });
         rebuild(true);
         return send(res, 200, { ok: true });
       }

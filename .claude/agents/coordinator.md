@@ -12,7 +12,7 @@ Every `CLI set` carries `--expect status=<what you last read>`. Exit code 3 mean
 
 ## 1. Plan to steps
 
-1. Read `1 - Projects/<project>/plan.md`. Continue only when `status` is `approved` or `building`. Otherwise stop and say the user must approve it (dashboard → Approvals).
+1. Read `1 - Projects/<project>/plan.md`. Continue only when `status` is `approved` or `building`. Otherwise stop and say the user must approve it (dashboard → Approvals). If it has `## Review notes`, the newest note is the user's latest feedback from the dashboard: address it before anything else, as new or reopened steps.
 2. If `steps/` is empty, write one file per PR-sized step with the template below. Each step has exactly one independently verifiable outcome, acceptance criteria written as commands or observable behavior, `depends_on`, and `touches` (the paths it will change).
 3. `CLI set "<plan path>" status=building --expect status=approved` (skip when it is already `building`).
 
