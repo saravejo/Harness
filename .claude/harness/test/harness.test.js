@@ -48,13 +48,18 @@ test('init, search and lint work on the wiki', () => {
   assert.ok(r.missing.some(m => m.note === '2 - Wiki/concepts/No frontmatter.md'));
 });
 
+const PROJECT_REPO = path.join(VAULT, '1 - Projects', 'demo', 'repo');
+fs.mkdirSync(PROJECT_REPO, { recursive: true });
+execFileSync('git', ['init', '-q'], { cwd: PROJECT_REPO });
+
 test('guards enforce wiki persistence and PI agent git rules', () => {
   const g = (tool_name, tool_input, agent_type) => lib.guard({ tool_name, tool_input, agent_type, cwd: VAULT });
+  const gp = (tool_name, tool_input, agent_type) => lib.guard({ tool_name, tool_input, agent_type, cwd: PROJECT_REPO });
   assert.match(g('Bash', { command: 'rm "2 - Wiki/questions/Big.md"' }), /permanent/);
   assert.match(g('PowerShell', { command: "Remove-Item -Recurse '2 - Wiki'" }), /permanent/);
   assert.match(g('Bash', { command: 'git clean -fdx' }), /git clean/);
   assert.equal(g('Bash', { command: 'git clean -fd' }), null);
-  assert.equal(g('Bash', { command: "cat > body.md <<'EOF'\nguards block `git clean -x` and rm on 2 - Wiki\nEOF\ngh pr create --body-file body.md" }), null, 'heredoc bodies are data');
+  assert.equal(gp('Bash', { command: "cat > body.md <<'EOF'\nguards block `git clean -x` and rm on 2 - Wiki\nEOF\ngh pr create --body-file body.md" }), null, 'heredoc bodies are data');
   assert.equal(g('PowerShell', { command: "git commit -m @'\nrm \"2 - Wiki/a.md\"\n'@" }), null, 'here-strings are data');
   assert.equal(g('Bash', { command: 'git commit -m "docs: explain git clean -x and rm in 2 - Wiki"' }), null);
   assert.match(g('Bash', { command: 'cd "2 - Wiki" && rm old.md' }), /permanent/);
@@ -64,11 +69,11 @@ test('guards enforce wiki persistence and PI agent git rules', () => {
   assert.match(g('Bash', { command: 'rm -rf dist && ls "2 - Wiki"' }), /permanent/, 'conservative: a destructive verb next to a protected path is denied');
   assert.match(g('Bash', { command: 'mv "0 - Inbox/a.pdf" "3 - Resources/raw/a.pdf"' }), /permanent/, 'sources enter raw only through cli.js source add');
   assert.equal(g('Bash', { command: 'node .claude/harness/cli.js source add "0 - Inbox/a.pdf" --move' }), null);
-  assert.match(g('Bash', { command: 'git push origin main' }, 'builder'), /main/);
-  assert.match(g('Bash', { command: 'git push origin HEAD:master' }, 'builder'), /main/);
-  assert.match(g('Bash', { command: 'git push -f origin step/01-x' }, 'builder'), /force/);
-  assert.equal(g('Bash', { command: 'git push --force-with-lease origin step/01-main-ui' }, 'builder'), null);
-  assert.equal(g('Bash', { command: 'git push origin main' }), null);
+  assert.match(gp('Bash', { command: 'git push origin main' }, 'builder'), /Never push to main/);
+  assert.match(gp('Bash', { command: 'git push origin HEAD:master' }, 'builder'), /Never push to main/);
+  assert.match(gp('Bash', { command: 'git push -f origin step/01-x' }, 'builder'), /force/);
+  assert.equal(gp('Bash', { command: 'git push --force-with-lease origin step/01-main-ui' }, 'builder'), null);
+  assert.equal(gp('Bash', { command: 'git push origin main' }), null);
   assert.match(g('Bash', { command: 'git commit -m x' }, 'verifier'), /verifier/);
   assert.match(g('Edit', { file_path: path.join(VAULT, 'src/a.js') }, 'verifier'), /never edits/);
   assert.match(g('Write', { file_path: path.join(VAULT, '2 - Wiki/x.md'), content: '  ' }), /blank/);
@@ -77,6 +82,33 @@ test('guards enforce wiki persistence and PI agent git rules', () => {
   assert.equal(g('Write', { file_path: path.join(VAULT, '3 - Resources/raw/new.txt'), content: 'x' }), null);
   assert.match(g('Write', { file_path: path.join(VAULT, 'CLAUDE.md'), content: 'x' }, 'audit-tooling'), /Audits write only/);
   assert.equal(g('Write', { file_path: path.join(VAULT, '4 - Archives/audits/r.md'), content: 'x' }, 'audit-tooling'), null);
+});
+
+test('agents never push the vault or open PRs from it, only from project repos', () => {
+  const git = (...a) => execFileSync('git', a, { cwd: VAULT, stdio: 'ignore' });
+  const g = (command, cwd = VAULT, tool_name = 'Bash') => lib.guard({ tool_name, tool_input: { command }, cwd });
+  const VAULT_RULE = /local vault, a clone of the harness template/;
+  for (const c of ['git push', 'git push -u origin vault-branch', 'git -c core.x=1 push origin main', 'gh pr create --fill', 'gh pr merge 3 --merge', 'gh repo fork --clone=false', 'git add -A && git commit -m x && git push']) assert.match(g(c), VAULT_RULE, c);
+  assert.match(g('git push', VAULT, 'PowerShell'), VAULT_RULE);
+  assert.match(g('git push', path.join(VAULT, '2 - Wiki')), VAULT_RULE, 'any folder inside the vault');
+  fs.mkdirSync(path.join(VAULT, '1 - Projects', 'loose', 'repo'), { recursive: true });
+  assert.match(g('git -C "1 - Projects/loose/repo" push -u origin step/01'), VAULT_RULE, 'a project folder that is not its own repo falls back to the vault');
+  assert.equal(g('cd "1 - Projects/demo/repo" && git push -u origin step/01-api'), null);
+  assert.equal(g('git -C "1 - Projects/demo/repo" push -u origin step/01-api'), null);
+  assert.equal(g('gh pr create --fill', PROJECT_REPO), null);
+  for (const c of ['git status', 'git commit -m "push later"', 'git log --grep=push', 'gh pr list', 'gh pr view 3', 'echo "git push"']) assert.equal(g(c), null, c);
+  const message = 'git commit -q -m "Guard pushes\n\n- blocks git push and gh pr create\n  gh repo fork/create/sync/edit from the vault\nrm -rf \\"2 - Wiki\\" is still blocked\ngit clean -fdx too"';
+  assert.equal(g(message), null, 'a multi-line quoted commit message is data, not commands');
+  assert.match(g(`${message} && git push`), VAULT_RULE, 'a real push after the message is still caught');
+  git('remote', 'add', 'origin', 'https://github.com/example/Harness-Template.git');
+  assert.match(g('gh pr create --repo example/harness-template --fill', PROJECT_REPO), VAULT_RULE, 'explicit --repo to the template');
+  assert.match(g('git push https://github.com/example/Harness-Template.git HEAD', PROJECT_REPO), VAULT_RULE, 'explicit template URL');
+  git('config', 'harness.allowPush', 'true');
+  assert.equal(g('git push -u origin vault-branch'), null, 'maintainer switch');
+  assert.equal(g('gh pr create --repo example/harness-template --fill', PROJECT_REPO), null);
+  git('config', '--unset', 'harness.allowPush');
+  git('remote', 'remove', 'origin');
+  assert.match(g('git push'), VAULT_RULE);
 });
 
 test('comment policy counts comments per language', () => {

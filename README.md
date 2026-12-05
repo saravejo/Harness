@@ -25,6 +25,8 @@ claude
 
 Trust the folder when asked, and approve the `chrome-devtools` MCP server when you want browser testing. The first session creates the core wiki pages and starts the dashboard at http://127.0.0.1:4317. On macOS or Linux, change `.mcp.json` to `"command": "npx", "args": ["-y", "chrome-devtools-mcp@1.13.0"]`.
 
+Your clone is your own vault. Agents never push it or open PRs from it (a hook enforces this); project code gets its own repository in `1 - Projects/<name>/repo`. Update the harness later with `git pull`: your notes, projects and records are not tracked, so updates never touch them.
+
 ## Folders
 
 | Folder | Holds |
@@ -75,10 +77,7 @@ node .claude/harness/cli.js
 - `autoMemoryEnabled: false`: the wiki is the memory.
 - `cleanupPeriodDays: 36500`: Claude Code keeps its transcripts for 100 years.
 - Environment variables: `HARNESS_DASHBOARD=off` (no auto-start), `HARNESS_PORT` (default 4317), `HARNESS_APPROVAL_WAIT` (seconds a permission request waits on an open dashboard, default 45, `0` turns it off), `HARNESS_ATOMIC_WORDS` (note size that lint flags, default 400).
-
-## Privacy
-
-This repo is public. Session records, runtime state and your own vault content (inbox, projects, wiki notes, resources, archives) are gitignored; only the harness and its documentation are tracked. Wiki history lives in the local git ref `refs/wiki/history`, which `git push` never sends. If you make the repo private and want your notes on GitHub, delete the "personal vault content" block in `.gitignore`.
+- Maintaining the harness template itself: run `git config harness.allowPush true` in your clone so agents may push it and open PRs. Nobody else needs this.
 
 ## Tests
 

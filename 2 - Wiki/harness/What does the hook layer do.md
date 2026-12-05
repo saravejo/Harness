@@ -20,7 +20,7 @@ The hooks are the Model Tool Protocol (MTP) layer: deterministic code that runs 
 |---|---|
 | SessionStart | Creates missing core pages, starts the dashboard, injects status and [[hot]] |
 | UserPromptSubmit | Searches the wiki and injects up to five matching notes |
-| PreToolUse | Blocks wiki deletes, raw edits and `git clean -x`; enforces the PI agents' git rules |
+| PreToolUse | Blocks wiki deletes, raw edits and `git clean -x`; stops pushes and PRs from the vault itself; enforces the PI agents' git rules |
 | PermissionRequest | Lets you allow or deny from the dashboard |
 | PostToolUse | Flags code with more than about 2% comment lines |
 | SubagentStop | Rejects builder and verifier reports that lack their required lines |

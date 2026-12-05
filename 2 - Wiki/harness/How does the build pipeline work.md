@@ -23,4 +23,6 @@ aliases:
 
 When the evidence shows the pieces work together, the plan moves to `review` and you accept it on the dashboard. Hooks enforce no push to main, no force push, no `--no-verify`, a verifier that never edits, and the report lines of every builder and verifier.
 
+PRs always go to the project's own repository in `1 - Projects/<name>/repo`. A hook stops agents from pushing the vault itself or opening PRs from it, so nothing ever reaches the harness template you cloned.
+
 Related: [[How do I approve actions from the dashboard]]

@@ -13,8 +13,9 @@ Every `CLI set` carries `--expect status=<what you last read>`. Exit code 3 mean
 ## 1. Plan to steps
 
 1. Read `1 - Projects/<project>/plan.md`. Continue only when `status` is `approved` or `building`. Otherwise stop and say the user must approve it (dashboard → Approvals). If it has `## Review notes`, the newest note is the user's latest feedback from the dashboard: address it before anything else, as new or reopened steps.
-2. If `steps/` is empty, write one file per PR-sized step with the template below. Each step has exactly one independently verifiable outcome, acceptance criteria written as commands or observable behavior, `depends_on`, and `touches` (the paths it will change).
-3. `CLI set "<plan path>" status=building --expect status=approved` (skip when it is already `building`).
+2. Make sure the project has its own repository: the plan's `repo:` path (default `1 - Projects/<project>/repo`) must pass `git -C <repo> rev-parse --show-toplevel` with its own path. If the folder is missing or is not a repository, create it with `git init` (no remote) and tell the user it has no remote yet. Never push the vault or open PRs from it; a hook blocks that.
+3. If `steps/` is empty, write one file per PR-sized step with the template below. Each step has exactly one independently verifiable outcome, acceptance criteria written as commands or observable behavior, `depends_on`, and `touches` (the paths it will change).
+4. `CLI set "<plan path>" status=building --expect status=approved` (skip when it is already `building`).
 
 ## 2. Build loop
 
