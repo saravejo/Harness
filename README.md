@@ -23,7 +23,7 @@ cd Harness
 claude
 ```
 
-Trust the folder when asked, and approve the `chrome-devtools` MCP server when you want browser testing. The first session creates the core wiki pages and starts the dashboard at http://127.0.0.1:4317. On macOS or Linux, change `.mcp.json` to `"command": "npx", "args": ["-y", "chrome-devtools-mcp@1.13.0"]`.
+Trust the folder when asked, and approve the `chrome-devtools` MCP server when you want browser testing. The first session creates the core wiki pages and starts the dashboard at http://127.0.0.1:4317. The same `.mcp.json` works on macOS, Linux and Windows: it starts the server through `.claude/harness/mcp.js`, which runs `npx` the right way for each system.
 
 Your clone is your own vault. Agents never push it or open PRs from it (a hook enforces this); project code gets its own repository in `1 - Projects/<name>/repo`. Update the harness later with `git pull`: your notes, projects and records are not tracked, so updates never touch them.
 
