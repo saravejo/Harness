@@ -19,6 +19,8 @@ Run `/dashboard` (it also starts with each session) and open the URL, by default
 - **Plans** in `proposed` status (approve to let `/build` start) and **milestones** in `review` (accept, or request changes).
 - **Suggestions** from the audit agents (accept or dismiss).
 
+Each card opens to show what you are approving, without leaving the page: the plan's full text, a suggestion's why and evidence, and for a milestone every step's PASS or FAIL verdict, its PR link and the changed files (`git diff --stat`).
+
 Every decision is recorded in the session's events. The server listens on 127.0.0.1 only and needs a per-run token, so other websites cannot approve anything.
 
 Related: [[How does the build pipeline work]]

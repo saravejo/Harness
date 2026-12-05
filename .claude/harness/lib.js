@@ -348,9 +348,50 @@ function projects() {
 
 function inbox() {
   return walk(at(DIR.inbox)).filter(f => path.basename(f) !== 'README.md').map(f => {
-    const d = f.endsWith('.md') ? parseFM(readText(f)).data : {};
-    return { path: rel(f), name: path.basename(f), type: d.type || '', status: d.status || '', title: d.title || path.basename(f), source: d.source || '', prompt: d.prompt || '', created: d.created || '' };
+    const text = f.endsWith('.md') ? readText(f) || '' : '';
+    const d = parseFM(text).data;
+    return { path: rel(f), name: path.basename(f), type: d.type || '', status: d.status || '', title: d.title || path.basename(f), source: d.source || '', prompt: d.prompt || '', created: d.created || '', version: text ? versionOf(text) : '' };
   });
+}
+
+function lastVerdict(text, status) {
+  const all = [...String(text).matchAll(/^\W*VERDICT:\s*(PASS|FAIL)\b/gim)];
+  if (all.length) return { verdict: all[all.length - 1][1].toUpperCase(), evidence: true };
+  return { verdict: status === 'done' ? 'PASS' : ['fixing', 'blocked'].includes(status) ? 'FAIL' : '', evidence: false };
+}
+const clipLines = (s, n) => { const l = String(s).split('\n'); return l.length > n ? [...l.slice(0, n), `… ${l.length - n} more line(s)`].join('\n') : s; };
+function diffStat(repo, name, steps) {
+  const g = args => execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 8000 }).trimEnd();
+  const has = ref => { try { g(['rev-parse', '-q', '--verify', `${ref}^{commit}`]); return true; } catch { return false; } };
+  try { g(['rev-parse', '--git-dir']); } catch { return null; }
+  let base = '';
+  try { base = g(['symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD']); } catch {}
+  base = base || ['main', 'master'].find(has) || '';
+  if (!base) return null;
+  const stat = target => g(['diff', '--stat=100', '--no-ext-diff', '--no-textconv', `${base}...${target}`]);
+  const integration = `integration/${name}`;
+  if (has(integration)) return { base, target: integration, stat: clipLines(stat(integration), 60) };
+  const parts = steps.filter(s => s.branch && has(s.branch)).map(s => `# ${s.id} (${s.branch})\n${stat(s.branch) || 'no changes'}`);
+  return { base, target: parts.length ? 'step branches' : '', stat: clipLines(parts.join('\n\n'), 80) };
+}
+const DETAIL_PATHS = [/^1 - Projects\/[^/]+\/plan\.md$/, /^1 - Projects\/[^/]+\/steps\/[^/]+\.md$/, /^0 - Inbox\/[^/]+\.md$/];
+function approvalDetail(file) {
+  const r = String(file || '').replace(/\\/g, '/');
+  if (r.includes('..') || !DETAIL_PATHS.some(re => re.test(r))) return null;
+  const text = readText(at(r));
+  if (text === null) return null;
+  const { data, body } = parseFM(text);
+  const out = { path: r, title: data.title || path.posix.basename(r, '.md'), type: data.type || '', status: data.status || '', version: versionOf(text), body: body.trim() };
+  const m = /^1 - Projects\/([^/]+)\/plan\.md$/.exec(r);
+  if (!m) return out;
+  const project = projects().find(p => p.name === m[1]);
+  out.steps = (project ? project.steps : []).map(s => {
+    const v = lastVerdict(readText(at(s.path)) || '', s.status);
+    return { id: s.id, title: s.title, status: s.status, pr: s.pr, branch: s.branch, commit: s.commit, attempts: s.attempts, verdict: v.verdict, fromEvidence: v.evidence };
+  });
+  const repo = path.resolve(ROOT, typeof data.repo === 'string' && data.repo.trim() ? data.repo.trim() : `${DIR.projects}/${m[1]}/repo`);
+  try { out.diff = diffStat(repo, m[1], out.steps); } catch (e) { out.diff = { base: '', target: '', stat: '', error: String(e.message || e).split('\n')[0] }; }
+  return out;
 }
 
 const sha256 = buf => crypto.createHash('sha256').update(buf).digest('hex');
@@ -806,7 +847,7 @@ function dashboardState(records, pending) {
     projects: ps,
     approvals: {
       permissions: pending,
-      plans: ps.filter(p => p.plan && ['proposed', 'review'].includes(p.plan.status)).map(p => ({ project: p.name, path: p.plan.path, title: p.plan.title || p.name, status: p.plan.status })),
+      plans: ps.filter(p => p.plan && ['proposed', 'review'].includes(p.plan.status)).map(p => ({ project: p.name, path: p.plan.path, title: p.plan.title || p.name, status: p.plan.status, version: p.plan.version, steps: p.steps.length })),
       suggestions: items.filter(i => i.type === 'suggestion' && (i.status || 'open') === 'open'),
     },
     accepted: items.filter(i => i.type === 'suggestion' && i.status === 'accepted'),
@@ -820,7 +861,7 @@ module.exports = {
   ROOT, DIR, at, rel, today, clip, arr, readText, readJSON, writeFile, writeJSON, append, logError, walk, mdFiles,
   lock, withLock, lockPath, replaceIfUnchanged, versionOf,
   parseFM, setFM, setFields, wikiIndex, searchWiki, formatHits, lintWiki, snapshotWiki, wikiHistory, snapshotInfo,
-  projects, inbox, addSource, record, archive, sessionDir, Records, events, totalTokens, brief,
+  projects, inbox, approvalDetail, lastVerdict, addSource, record, archive, sessionDir, Records, events, totalTokens, brief,
   ensureDashboard, pingDashboard, askDashboard, dashFile, guard, countComments, commentCheck, reportCheck,
   init, sessionContext, wikiStats, ruleSuggestions, dashboardState, lastAudit,
 };
