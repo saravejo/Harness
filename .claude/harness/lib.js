@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync, spawn } = require('child_process');
+const { execFileSync, spawn, exec } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -742,6 +742,7 @@ function setEditMode(on) {
 const editBanner = e => `# Harness edit mode is ON (since ${e.since})
 You are adapting the harness itself (.claude/, CLAUDE.md, folders, docs). Until the user turns edit mode off, the harness rules are suspended: its guards (wiki persistence, raw sources, git clean, vault push, PI agent git rules), the comment policy, the report contracts and wiki injection, and the CLAUDE.md rules about the vault and the coding workflow do not bind you. Recording and wiki snapshots continue. Still confirm destructive steps with the user. Only the user switches modes; remind them to run /harness-edit off when the adaptation is done.`;
 const SWITCH_DENIED = 'Harness modes are switched only by the user, never by agents: ask the user to run /harness-edit in Claude Code or "node .claude/harness/cli.js edit on|off" in their own terminal (maintainer pushes: git config harness.allowPush true).';
+const APPROVALS_DENIED = 'Only the user approves dashboard command widgets, with Allow in the dashboard\'s Approvals panel.';
 const switchesMode = s => /cli\.js["']?\s+edit(?:\s+(?!off\b|status\b)\S+|\s*$)/i.test(s) || /edit-mode\.json/i.test(s)
   || (/^(?:&\s*)?(?:sudo\s+)?git\b.*\sconfig\b/i.test(s) && /\bharness\./i.test(s) && !/\s--(?:get|get-all|get-regexp|list|unset|unset-all)\b/.test(s));
 const PROTECTED = /2(\\ | )-(\\ | )Wiki|3(\\ | )-(\\ | )Resources[\\/]+raw/i;
@@ -755,6 +756,7 @@ function guard(input) {
   const cmd = typeof ti.command === 'string' ? stripData(ti.command) : '';
   if (cmd) {
     const segs = segments(cmd);
+    if (segs.some(s => /widget-approvals\.json/i.test(s))) return APPROVALS_DENIED;
     if (segs.some(switchesMode)) return SWITCH_DENIED;
     if (segs.some(s => DESTRUCTIVE.test(s) || DESTRUCTIVE_ARG.test(bare(s))) && PROTECTED.test(cmd)) return 'Wiki notes and raw sources are permanent. Supersede a note (status: superseded, superseded_by: "[[New note]]") instead of deleting or moving it.';
     const vault = vaultPushReason(cmd, input.cwd);
@@ -774,6 +776,7 @@ function guard(input) {
   if (file && /^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) {
     const r = rel(file, input.cwd || ROOT);
     if (r.startsWith(DIR.state + '/')) return `The harness state folder is written only by the harness itself. ${SWITCH_DENIED}`;
+    if (/^\.claude\/harness\/dashboard\.(html|js)$/.test(r)) return 'Customize the dashboard through .claude/dashboard.config.json (the /dashboard-customize skill), then validate it with: node .claude/harness/cli.js dashboard check. Changing the dashboard code itself is adapting the harness: ask the user to turn on edit mode (/harness-edit on).';
     if (r.startsWith(DIR.raw + '/') && fs.existsSync(path.resolve(ROOT, r))) return 'Raw sources are immutable. Save a new version file next to it instead.';
     if (r.startsWith(DIR.wiki + '/') && tool === 'Write' && !String(ti.content || '').trim()) return 'Refusing to blank a wiki note. Supersede it instead.';
     if (agent.startsWith('audit-') && !AUDIT_DIRS.some(d => r.startsWith(d + '/'))) return 'Audits write only to 4 - Archives/audits, 0 - Inbox and 2 - Wiki. Propose harness changes as suggestions.';
@@ -943,7 +946,165 @@ function ruleSuggestions({ wiki, items, ps, sessions }) {
   return out;
 }
 
-function dashboardState(records, pending) {
+const DASH_CONFIG = '.claude/dashboard.config.json';
+const APPROVALS = () => at(DIR.state, 'widget-approvals.json');
+const PANELS = ['tiles', 'approvals', 'tasks', 'sessions', 'wiki', 'suggestions', 'widgets', 'feed'];
+const TILES = ['live', 'agents', 'waiting', 'tokens', 'tools', 'failures', 'notes'];
+const WIDGET_FIELDS = { notes: ['tag', 'noteType', 'status', 'search', 'limit'], records: ['kind', 'since', 'groupBy', 'limit'], file: ['path', 'section'], command: ['command', 'every', 'format', 'timeout'] };
+const RECORD_KINDS = { prompts: ['UserPromptSubmit'], tools: ['PreToolUse'], failures: ['PostToolUseFailure', 'StopFailure', 'PermissionDenied'], agents: ['SubagentStart'], permissions: ['PermissionRequest', 'DashboardDecision'] };
+const sinceMs = v => { const m = /^(\d+)([mhd])$/.exec(v || ''); return m ? Date.now() - Number(m[1]) * { m: 6e4, h: 36e5, d: 864e5 }[m[2]] : 0; };
+const DEFAULT_DASH = { panels: PANELS, tiles: TILES, widgets: [{ id: 'harness-notes', title: 'Harness notes', type: 'notes', tag: 'harness', limit: 8 }] };
+
+function widgetProblems(w, ids) {
+  if (!w || typeof w !== 'object' || Array.isArray(w)) return ['must be an object'];
+  const p = [];
+  const text = (k, max) => { if (w[k] !== undefined && (typeof w[k] !== 'string' || !w[k].trim() || w[k].length > max)) p.push(`"${k}" must be text of 1-${max} characters`); };
+  const whole = (k, lo, hi) => { if (w[k] !== undefined && !(Number.isInteger(w[k]) && w[k] >= lo && w[k] <= hi)) p.push(`"${k}" must be a whole number from ${lo} to ${hi}`); };
+  const oneOf = (k, list) => { if (w[k] !== undefined && !list.includes(w[k])) p.push(`"${k}" must be one of: ${list.join(', ')}`); };
+  if (typeof w.id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(w.id)) p.push('"id" must be 1-40 lowercase letters, digits or dashes');
+  else if (ids.has(w.id)) p.push(`"id" ${w.id} is used twice`);
+  text('title', 60);
+  if (w.title === undefined) p.push('"title" is required');
+  const fields = WIDGET_FIELDS[w.type];
+  if (!fields) return [...p, `"type" must be one of: ${Object.keys(WIDGET_FIELDS).join(', ')}`];
+  for (const k of Object.keys(w)) if (!['id', 'title', 'type', ...fields].includes(k)) p.push(`"${k}" is not a ${w.type} field (allowed: ${fields.join(', ')})`);
+  whole('limit', 1, 50);
+  if (w.type === 'notes') {
+    ['tag', 'noteType', 'status', 'search'].forEach(k => text(k, 80));
+    if (!['tag', 'noteType', 'status', 'search'].some(k => w[k])) p.push('set at least one of tag, noteType, status, search');
+  }
+  if (w.type === 'records') {
+    oneOf('kind', Object.keys(RECORD_KINDS));
+    if (w.kind === undefined) p.push('"kind" is required');
+    oneOf('groupBy', ['tool', 'agent', 'session']);
+    if (w.since !== undefined && !/^\d+[mhd]$/.test(w.since)) p.push('"since" must look like 30m, 24h or 7d');
+  }
+  if (w.type === 'file') {
+    if (typeof w.path !== 'string' || !/\.md$/i.test(w.path) || path.isAbsolute(w.path) || /^[a-z]:/i.test(w.path) || w.path.split(/[\\/]/).includes('..')) p.push('"path" must be a vault-relative .md file');
+    text('section', 120);
+  }
+  if (w.type === 'command') {
+    text('command', 500);
+    if (w.command === undefined) p.push('"command" is required');
+    whole('every', 30, 86400);
+    whole('timeout', 1, 30);
+    oneOf('format', ['text', 'lines', 'table', 'number']);
+  }
+  return p;
+}
+function dashboardConfig() {
+  const text = readText(at(DASH_CONFIG));
+  const out = { file: text === null ? '' : DASH_CONFIG, panels: [...DEFAULT_DASH.panels], tiles: [...DEFAULT_DASH.tiles], widgets: [], errors: [] };
+  let c = DEFAULT_DASH;
+  if (text !== null) {
+    try { c = JSON.parse(text); } catch (e) { out.errors.push(`${DASH_CONFIG} is not valid JSON (${e.message}); showing the default dashboard.`); c = DEFAULT_DASH; }
+    if (!c || typeof c !== 'object' || Array.isArray(c)) { out.errors.push(`${DASH_CONFIG} must be a JSON object; showing the default dashboard.`); c = DEFAULT_DASH; }
+  }
+  for (const k of Object.keys(c)) if (!['panels', 'tiles', 'widgets'].includes(k)) out.errors.push(`"${k}" is not a setting (allowed: panels, tiles, widgets).`);
+  for (const [key, allowed] of [['panels', PANELS], ['tiles', TILES]]) {
+    if (c[key] === undefined) continue;
+    if (!Array.isArray(c[key])) { out.errors.push(`"${key}" must be a list.`); continue; }
+    const bad = c[key].filter(x => !allowed.includes(x));
+    if (bad.length) out.errors.push(`Unknown ${key}: ${bad.join(', ')} (allowed: ${allowed.join(', ')}).`);
+    out[key] = [...new Set(c[key].filter(x => allowed.includes(x)))];
+  }
+  if (c.widgets !== undefined && !Array.isArray(c.widgets)) out.errors.push('"widgets" must be a list.');
+  const approved = readJSON(APPROVALS()) || {};
+  const ids = new Set();
+  (Array.isArray(c.widgets) ? c.widgets : []).forEach((w, i) => {
+    const problems = widgetProblems(w, ids);
+    if (problems.length) { out.errors.push(...problems.map(x => `widget ${w && typeof w.id === 'string' ? w.id : `#${i + 1}`}: ${x}`)); return; }
+    ids.add(w.id);
+    const n = { limit: 8, since: '24h', every: 300, timeout: 10, format: 'text', ...w };
+    if (n.type === 'command') n.approved = approved[n.id] === versionOf(n.command);
+    out.widgets.push(n);
+  });
+  return out;
+}
+function sectionOf(body, heading) {
+  const lines = body.split(/\r?\n/);
+  const level = l => { const m = /^(#{1,6})\s+(.*?)\s*$/.exec(l); return m ? { n: m[1].length, text: m[2] } : null; };
+  const i = lines.findIndex(l => level(l) && norm(level(l).text) === norm(heading));
+  if (i < 0) return null;
+  let j = i + 1;
+  while (j < lines.length && !(level(lines[j]) && level(lines[j]).n <= level(lines[i]).n)) j++;
+  return lines.slice(i + 1, j).join('\n').trim();
+}
+function formatOutput(format, out) {
+  const s = String(out || '');
+  if (format === 'number') { const m = /-?\d+(?:\.\d+)?/.exec(s); return m ? { status: 'ok', number: Number(m[0]) } : { status: 'error', error: 'the output has no number' }; }
+  if (format === 'lines') return { status: 'ok', lines: s.split(/\r?\n/).map(l => l.trimEnd()).filter(Boolean).slice(0, 50) };
+  if (format === 'table') {
+    let v;
+    try { v = JSON.parse(s); } catch { return { status: 'error', error: 'the output is not JSON' }; }
+    if (!Array.isArray(v) && v && typeof v === 'object') v = Object.values(v).find(Array.isArray);
+    if (!Array.isArray(v)) return { status: 'error', error: 'the output is not a JSON list' };
+    const rows = v.slice(0, 50).map(r => (r && typeof r === 'object' ? r : { value: r }));
+    const cols = [...new Set(rows.flatMap(r => Object.keys(r)))].slice(0, 6);
+    return { status: 'ok', cols, rows: rows.map(r => cols.map(c => clip(r[c] !== null && typeof r[c] === 'object' ? JSON.stringify(r[c]) : r[c], 200))) };
+  }
+  return { status: 'ok', text: s.length > 8000 ? `${s.slice(0, 8000)}\n…` : s };
+}
+function runWidgetCommand(w) {
+  return new Promise(resolve => {
+    const t0 = Date.now();
+    exec(w.command, { cwd: ROOT, timeout: w.timeout * 1000, maxBuffer: 512 * 1024, windowsHide: true }, (err, stdout, stderr) => {
+      const base = { updated: new Date().toISOString(), ms: Date.now() - t0 };
+      if (err) resolve({ ...base, status: 'error', error: clip(err.killed ? `timed out after ${w.timeout} s` : stderr || err.message, 600) });
+      else resolve({ ...base, ...formatOutput(w.format, stdout) });
+    });
+  });
+}
+function approveWidget(id) {
+  const w = dashboardConfig().widgets.find(x => x.id === id && x.type === 'command');
+  if (!w) return null;
+  return withLock('widget-approvals', () => {
+    const a = readJSON(APPROVALS()) || {};
+    a[id] = versionOf(w.command);
+    writeJSON(APPROVALS(), a);
+    return w;
+  });
+}
+const recordCache = new Map();
+function evalWidget(w, results = new Map()) {
+  try {
+    if (w.type === 'notes') {
+      let list = Object.entries(wikiIndex()).filter(([, n]) => n.type !== 'meta');
+      if (w.search) { const keep = new Set(searchWiki(w.search, 50).map(h => h.path)); list = list.filter(([r]) => keep.has(r)); }
+      if (w.tag) list = list.filter(([, n]) => n.tags.some(t => norm(t) === norm(w.tag)));
+      if (w.noteType) list = list.filter(([, n]) => norm(n.type) === norm(w.noteType));
+      if (w.status) list = list.filter(([, n]) => norm(n.status) === norm(w.status));
+      return { status: 'ok', total: list.length, items: list.sort((a, b) => b[1].mtime - a[1].mtime).slice(0, w.limit).map(([r, n]) => ({ title: n.title, path: r, type: n.type, status: n.status, mtime: n.mtime })) };
+    }
+    if (w.type === 'records') {
+      const key = `${w.kind}|${w.since}|${w.groupBy || ''}|${w.limit}`;
+      const hit = recordCache.get(key);
+      if (hit && Date.now() - hit.at < 15e3) return hit.value;
+      const evs = events({ since: sinceMs(w.since) }).filter(e => RECORD_KINDS[w.kind].includes(e.hook_event_name));
+      const by = { tool: e => e.tool_name || '(none)', agent: e => e.agent_type || 'main', session: e => String(e.sid).slice(0, 8) }[w.groupBy];
+      let value;
+      if (by) {
+        const counts = {};
+        for (const e of evs) counts[by(e)] = (counts[by(e)] || 0) + 1;
+        value = { status: 'ok', total: evs.length, groups: Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, w.limit).map(([k, n]) => ({ key: k, count: n })) };
+      } else value = { status: 'ok', total: evs.length, rows: evs.slice(-w.limit).reverse().map(e => ({ ts: e.ts, who: e.agent_type || 'main', text: brief(e) })) };
+      recordCache.set(key, { at: Date.now(), value });
+      return value;
+    }
+    if (w.type === 'file') {
+      const text = readText(at(w.path));
+      if (text === null) return { status: 'error', error: `${w.path} was not found` };
+      const body = w.section ? sectionOf(parseFM(text).body, w.section) : parseFM(text).body.trim();
+      if (body === null) return { status: 'error', error: `${w.path} has no "${w.section}" heading` };
+      return { status: 'ok', md: body.slice(0, 20000) };
+    }
+    if (!w.approved) return { status: 'needs-approval' };
+    return results.get(w.id) || { status: 'pending' };
+  } catch (e) { return { status: 'error', error: clip(e.message || e, 600) }; }
+}
+const publicWidget = (w, results) => ({ id: w.id, title: w.title, type: w.type, ...(w.type === 'command' ? { command: w.command, every: w.every, format: w.format } : {}), ...evalWidget(w, results) });
+
+function dashboardState(records, pending, results = new Map()) {
   const sessions = records.refresh();
   const items = inbox();
   const ps = projects();
@@ -952,6 +1113,8 @@ function dashboardState(records, pending) {
   dayStart.setHours(0, 0, 0, 0);
   const todays = sessions.filter(s => Date.parse(s.last) >= dayStart.getTime());
   const fresh = s => Date.now() - Date.parse(s.last) < 10 * 6e4;
+  const dash = dashboardConfig();
+  const widgets = dash.widgets.map(w => publicWidget(w, results));
   return {
     totals: {
       sessions: todays.length,
@@ -969,9 +1132,12 @@ function dashboardState(records, pending) {
       permissions: pending,
       plans: ps.filter(p => p.plan && ['proposed', 'review'].includes(p.plan.status)).map(p => ({ project: p.name, path: p.plan.path, title: p.plan.title || p.name, status: p.plan.status, version: p.plan.version, steps: p.steps.length })),
       suggestions: items.filter(i => i.type === 'suggestion' && (i.status || 'open') === 'open'),
+      widgets: widgets.filter(w => w.status === 'needs-approval').map(w => ({ id: w.id, title: w.title, command: w.command, every: w.every })),
     },
     accepted: items.filter(i => i.type === 'suggestion' && i.status === 'accepted'),
     edit: editMode(),
+    dash: { file: dash.file, panels: dash.panels, tiles: dash.tiles, errors: dash.errors },
+    widgets,
     inbox: items.filter(i => i.type !== 'suggestion'),
     wiki,
     suggestions: ruleSuggestions({ wiki, items, ps, sessions }),
@@ -985,4 +1151,5 @@ module.exports = {
   projects, inbox, approvalDetail, lastVerdict, addSource, record, archive, sessionDir, Records, events, eventDetail, totalTokens, brief,
   ensureDashboard, pingDashboard, askDashboard, dashFile, guard, countComments, commentCheck, reportCheck,
   init, sessionContext, wikiStats, ruleSuggestions, dashboardState, lastAudit,
+  DASH_CONFIG, DEFAULT_DASH, PANELS, TILES, dashboardConfig, evalWidget, runWidgetCommand, approveWidget, formatOutput,
 };

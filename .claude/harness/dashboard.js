@@ -20,11 +20,25 @@ function serve() {
   let stateJSON = '{}';
 
   const pending = () => [...approvals.values()].map(({ waiters, timer, ...a }) => a);
+  const commands = new Map();
+  const runDueCommands = () => {
+    for (const w of lib.dashboardConfig().widgets) {
+      if (w.type !== 'command' || !w.approved) continue;
+      const key = lib.versionOf(`${w.command}|${w.format}|${w.timeout}`);
+      let c = commands.get(w.id);
+      if (!c || c.key !== key) { c = { key, ranAt: 0, running: false, result: null }; commands.set(w.id, c); }
+      if (c.running || Date.now() - c.ranAt < w.every * 1000) continue;
+      c.running = true;
+      lib.runWidgetCommand(w).then(r => { c.result = r; c.ranAt = Date.now(); c.running = false; rebuild(); });
+    }
+  };
+  const results = () => new Map([...commands].map(([id, c]) => [id, c.result || { status: 'pending' }]));
   let rebuilds = 0;
   const rebuild = force => {
     rebuilds++;
     try {
-      const json = JSON.stringify({ ...lib.dashboardState(records, pending()), viewers: clients.size });
+      runDueCommands();
+      const json = JSON.stringify({ ...lib.dashboardState(records, pending(), results()), viewers: clients.size });
       if (!force && json === stateJSON) return;
       stateJSON = json;
       for (const c of clients) c.write(`event: state\ndata: ${json}\n\n`);
@@ -119,6 +133,14 @@ function serve() {
         settle(a, b.decision, b.decision === 'deny' ? (why ? `Denied on the harness dashboard: ${why}` : 'Denied from the harness dashboard.') : '');
         return send(res, 200, { ok: true });
       }
+      m = /^\/api\/widgets\/([a-z0-9-]+)\/approve$/.exec(p);
+      if (req.method === 'POST' && m) {
+        const w = lib.approveWidget(m[1]);
+        if (!w) return send(res, 404, { error: 'No command widget with that id in .claude/dashboard.config.json.' });
+        note('_dashboard', { decision: 'approve-widget', widget: w.id, command: w.command });
+        rebuild(true);
+        return send(res, 200, { ok: true });
+      }
       if (req.method === 'POST' && p === '/api/action') {
         const b = await readBody(req);
         const r = String(b.path || '').replace(/\\/g, '/');
@@ -168,17 +190,18 @@ function serve() {
   const watchers = new Map();
   let debounce = null;
   const schedule = () => { clearTimeout(debounce); debounce = setTimeout(() => { syncWatchers(); rebuild(); }, 150); };
-  function watchDir(dir, recursive) {
+  function watchDir(dir, recursive, only) {
     const key = `${dir}|${recursive}`;
     if (watchers.has(key)) return;
     try {
-      const w = fs.watch(lib.at(dir), { recursive }, (type, name) => { if (!name || !IGNORE.test(String(name))) schedule(); });
+      const w = fs.watch(lib.at(dir), { recursive }, (type, name) => { if (only ? String(name) === only : !name || !IGNORE.test(String(name))) schedule(); });
       w.on('error', () => { w.close(); watchers.delete(key); });
       watchers.set(key, w);
     } catch {}
   }
   function syncWatchers() {
     watchDir(lib.DIR.state, false);
+    watchDir('.claude', false, path.basename(lib.DASH_CONFIG));
     for (const d of [lib.DIR.inbox, lib.DIR.wiki, lib.DIR.sessions]) watchDir(d, true);
     watchDir(lib.DIR.projects, false);
     let names = [];
