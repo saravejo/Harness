@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+const fs = require('fs');
 const path = require('path');
 const lib = require('./lib');
 
@@ -42,6 +43,8 @@ const USAGE = `Harness CLI (deterministic tools)
           K = sessions (default) | prompts | messages | tools | failures | agents | permissions
   suggest [--json]                       deterministic next-activity suggestions
   dashboard                              start the dashboard if needed and print its URL
+  dashboard init | config | check        create .claude/dashboard.config.json, print the effective layout,
+                                         or validate it and test every widget (exit 1 on problems)
   edit [on|off|status]                   harness edit mode: suspends the harness rules while you adapt the harness
                                          (no argument toggles; only you can turn it on, agents are blocked)`;
 
@@ -128,7 +131,37 @@ async function main() {
       const s = lib.dashboardState(new lib.Records(), []).suggestions;
       return json ? s : s.map(x => `- ${x.title} — ${x.why}\n  prompt: ${x.prompt}`).join('\n') || 'nothing to suggest';
     }
-    case 'dashboard': { const d = await lib.ensureDashboard(); return d ? d.url : 'dashboard failed to start'; }
+    case 'dashboard': {
+      const sub = args[0];
+      const file = lib.at(lib.DASH_CONFIG);
+      if (sub === 'init') {
+        try { fs.writeFileSync(file, JSON.stringify(lib.DEFAULT_DASH, null, 2) + '\n', { flag: 'wx' }); } catch (e) { if (e.code === 'EEXIST') return `${lib.DASH_CONFIG} already exists`; throw e; }
+        return `created ${lib.DASH_CONFIG} with the default layout`;
+      }
+      if (sub === 'config') {
+        const c = lib.dashboardConfig();
+        return { file: c.file || `${lib.DASH_CONFIG} (not created yet: defaults)`, panels: c.panels, tiles: c.tiles, widgets: c.widgets, errors: c.errors };
+      }
+      if (sub === 'check') {
+        const c = lib.dashboardConfig();
+        const lines = [`${c.file || `${lib.DASH_CONFIG} not found: default dashboard`} · ${c.panels.length} panels · ${c.tiles.length} tiles · ${c.widgets.length} widgets`];
+        for (const e of c.errors) lines.push(`✕ ${e}`);
+        let bad = c.errors.length;
+        for (const w of c.widgets) {
+          const r = w.type === 'command' && w.approved ? await lib.runWidgetCommand(w) : lib.evalWidget(w);
+          const what = r.items ? `${r.total} note(s)` : r.groups ? `${r.groups.length} group(s), ${r.total} event(s)` : r.rows && r.cols ? `${r.rows.length} row(s)` : r.rows ? `${r.total} event(s)` : r.md !== undefined ? `${r.md.length} characters` : r.number !== undefined ? `${r.number}` : r.lines ? `${r.lines.length} line(s)` : r.text !== undefined ? `${r.text.length} characters` : '';
+          if (r.status === 'error') { bad++; lines.push(`✕ ${w.type} "${w.title}": ${r.error}`); }
+          else if (r.status === 'needs-approval') lines.push(`! ${w.type} "${w.title}": waits for the user to click Allow in the dashboard's Approvals panel before it runs`);
+          else lines.push(`✓ ${w.type} "${w.title}": ${what}`);
+        }
+        if (bad) process.exitCode = 1;
+        lines.push(bad ? `${bad} problem(s): fix them; the dashboard skips what is invalid.` : 'All good: the open dashboard picks the change up within a second.');
+        return lines.join('\n');
+      }
+      if (sub) return 'usage: dashboard [init|config|check]';
+      const d = await lib.ensureDashboard();
+      return d ? d.url : 'dashboard failed to start';
+    }
     case 'edit': {
       const want = { on: true, off: false, status: undefined }[args[0]];
       if (args[0] && !(args[0] in { on: 1, off: 1, status: 1 })) return 'usage: edit [on|off|status]';

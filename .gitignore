@@ -1,6 +1,7 @@
 # Runtime state and full session records (they can contain secrets)
 .claude/state/
 .claude/settings.local.json
+.claude/dashboard.config.json
 4 - Archives/sessions/
 
 # Your vault content stays out of the harness's git history, so `git pull`

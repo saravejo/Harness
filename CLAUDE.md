@@ -20,6 +20,7 @@ Edit mode: when the session status says **harness edit mode is ON**, you are ada
 Prefer `node .claude/harness/cli.js <command>` over reasoning or ad-hoc scripts:
 `wiki search|lint|snapshot|history`, `inbox`, `source add`, `steps [project] --ready`, `set <file.md> key=value --expect status=<what you read>`, `records --since 24h --kind …`, `suggest`, `dashboard`.
 Shared files are written under cross-process locks. Exit code 3 from `set` means someone else changed the file first: re-read it, never force.
+Dashboard changes go only through `.claude/dashboard.config.json` (`/dashboard-customize`, validated by `cli.js dashboard check`).
 
 ## Coding (PI agents)
 - `/build <project>` runs coordinator → builders in parallel → verifier on an approved plan.

@@ -48,6 +48,7 @@ Your clone is your own vault. Agents never push it or open PRs from it (a hook e
 | Check wiki health | `/wiki-lint` |
 | Build software | Write `1 - Projects/<name>/plan.md`, approve it on the dashboard, run `/build <name>` |
 | Watch and approve | `/dashboard` |
+| Change what the dashboard shows | `/dashboard-customize` |
 | Improve the harness | `/audit` |
 
 ## How it works
@@ -78,6 +79,17 @@ node .claude/harness/cli.js
 - `cleanupPeriodDays: 36500`: Claude Code keeps its transcripts for 100 years.
 - Environment variables: `HARNESS_DASHBOARD=off` (no auto-start), `HARNESS_PORT` (default 4317), `HARNESS_APPROVAL_WAIT` (seconds a permission request waits on an open dashboard, default 45, `0` turns it off), `HARNESS_ATOMIC_WORDS` (note size that lint flags, default 400).
 - Maintaining the harness template itself: run `git config harness.allowPush true` in your clone so agents may push it and open PRs. Nobody else needs this.
+
+## Customizing the dashboard
+
+Choose what the dashboard shows without touching its code: ask Claude (`/dashboard-customize`, for example "show my open GitHub issues") or edit `.claude/dashboard.config.json` yourself (`node .claude/harness/cli.js dashboard init` creates it).
+
+- `panels` and `tiles` pick and order the built-in panels and KPI tiles.
+- `widgets` add your own cards: wiki `notes` by tag, `records` stats from your sessions, a `file` section of any note, or a `command`'s output.
+- `node .claude/harness/cli.js dashboard check` validates the file and test-runs every widget. The open dashboard reloads within a second; anything invalid is skipped and listed in a banner, and a failing widget shows its error in its own card.
+- A `command` widget runs only after you click **Allow** in the Approvals panel, and again after its command changes.
+
+Every option is in the [reference](.claude/skills/dashboard-customize/reference.md).
 
 ## Adapting the harness
 
