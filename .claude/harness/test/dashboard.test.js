@@ -192,3 +192,59 @@ test('feed items carry session, line and category, and expand to the full record
     assert.ok(state.feed.some(f => f.sid === 's-feed' && f.n === 4 && f.cat === 'failure'));
   } finally { d.proc.kill(); }
 });
+
+test('the dashboard pushes file changes within a fraction of a second and stays idle otherwise', { timeout: 30000 }, async t => {
+  const d = await startDashboard();
+  const states = [];
+  let buf = '';
+  const sse = await new Promise(r => http.get(`${d.info.url}/events?token=${d.info.token}`, { agent: false }, res => {
+    res.setEncoding('utf8');
+    res.on('data', c => {
+      buf += c;
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i);
+        buf = buf.slice(i + 2);
+        const data = block.split('\n').filter(l => l.startsWith('data: ')).map(l => l.slice(6)).join('');
+        if (data) states.push({ at: Date.now(), state: JSON.parse(data) });
+      }
+    });
+    res.on('error', () => {});
+    r(res);
+  }).on('error', () => {}));
+  const ping = async () => (await (await fetch(`${d.info.url}/api/ping`)).json());
+  const waitFor = async (pred, ms) => {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms) { const hit = states.find(s => s.at >= t0 - 5 && pred(s.state)); if (hit) return hit.at; await sleep(10); }
+    throw new Error('no matching state push');
+  };
+  try {
+    await sleep(1200);
+    const p0 = await ping();
+    assert.ok(p0.watchers >= 5, `watchers: ${p0.watchers}`);
+    await sleep(2500);
+    const idle = (await ping()).rebuilds - p0.rebuilds;
+    assert.ok(idle <= 1, `rebuilt ${idle} times while idle`);
+    t.diagnostic(`idle rebuilds in 2.5 s: ${idle}`);
+
+    let t0 = Date.now();
+    W('0 - Inbox/suggestion - fast.md', '---\ntype: suggestion\ntitle: Fast\nstatus: open\n---\nWhy: speed\n');
+    let at = await waitFor(s => s.approvals && s.approvals.suggestions.some(x => x.title === 'Fast'), 3000);
+    assert.ok(at - t0 < 1000, `inbox change took ${at - t0} ms`);
+    t.diagnostic(`inbox change → push: ${at - t0} ms`);
+
+    t0 = Date.now();
+    W('1 - Projects/late/plan.md', '---\ntype: project\ntitle: Late\nstatus: proposed\n---\n# Late\n');
+    at = await waitFor(s => s.approvals && s.approvals.plans.some(x => x.project === 'late'), 3000);
+    t.diagnostic(`new project → push: ${at - t0} ms`);
+    t0 = Date.now();
+    W('1 - Projects/late/steps/01-x.md', '---\ntype: step\ntitle: X\nstatus: todo\n---\n# X\n');
+    at = await waitFor(s => s.projects && s.projects.some(p => p.name === 'late' && p.steps.length === 1), 3000);
+    t.diagnostic(`new step folder → push: ${at - t0} ms`);
+    t0 = Date.now();
+    lib.setFields('1 - Projects/late/steps/01-x.md', { status: 'doing' });
+    at = await waitFor(s => s.projects && s.projects.some(p => p.name === 'late' && p.steps[0].status === 'doing'), 3000);
+    assert.ok(at - t0 < 1000, `step change took ${at - t0} ms`);
+    t.diagnostic(`step change → push: ${at - t0} ms`);
+  } finally { sse.destroy(); d.proc.kill(); }
+});

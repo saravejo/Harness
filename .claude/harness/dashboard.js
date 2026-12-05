@@ -20,7 +20,9 @@ function serve() {
   let stateJSON = '{}';
 
   const pending = () => [...approvals.values()].map(({ waiters, timer, ...a }) => a);
+  let rebuilds = 0;
   const rebuild = force => {
+    rebuilds++;
     try {
       const json = JSON.stringify({ ...lib.dashboardState(records, pending()), viewers: clients.size });
       if (!force && json === stateJSON) return;
@@ -58,7 +60,7 @@ function serve() {
       const url = new URL(req.url, 'http://localhost');
       const p = url.pathname;
       if (req.method === 'GET' && p === '/') return send(res, 200, fs.readFileSync(path.join(__dirname, 'dashboard.html'), 'utf8').replace('__TOKEN__', token), 'text/html; charset=utf-8');
-      if (p === '/api/ping') return send(res, 200, { ok: true, pid: process.pid });
+      if (p === '/api/ping') return send(res, 200, { ok: true, pid: process.pid, rebuilds, watchers: watchers.size, cpu: process.cpuUsage() });
       if ((req.headers['x-harness-token'] || url.searchParams.get('token')) !== token) return send(res, 401, { error: 'token' });
 
       if (req.method === 'GET' && p === '/events') {
@@ -162,7 +164,30 @@ function serve() {
     process.stdout.write(`Harness dashboard: ${url}\n`);
   });
   server.listen(port, '127.0.0.1');
-  setInterval(rebuild, 1500);
+  const IGNORE = /(^|[\\/])(wiki-index\.json|dashboard\.json|locks|node_modules|\.git|\.worktrees|repo)([\\/]|$)|\.(tmp|stale|lock)$/;
+  const watchers = new Map();
+  let debounce = null;
+  const schedule = () => { clearTimeout(debounce); debounce = setTimeout(() => { syncWatchers(); rebuild(); }, 150); };
+  function watchDir(dir, recursive) {
+    const key = `${dir}|${recursive}`;
+    if (watchers.has(key)) return;
+    try {
+      const w = fs.watch(lib.at(dir), { recursive }, (type, name) => { if (!name || !IGNORE.test(String(name))) schedule(); });
+      w.on('error', () => { w.close(); watchers.delete(key); });
+      watchers.set(key, w);
+    } catch {}
+  }
+  function syncWatchers() {
+    watchDir(lib.DIR.state, false);
+    for (const d of [lib.DIR.inbox, lib.DIR.wiki, lib.DIR.sessions]) watchDir(d, true);
+    watchDir(lib.DIR.projects, false);
+    let names = [];
+    try { names = fs.readdirSync(lib.at(lib.DIR.projects), { withFileTypes: true }).filter(e => e.isDirectory() && !/^[._]/.test(e.name)).map(e => e.name); } catch {}
+    for (const n of names) { watchDir(`${lib.DIR.projects}/${n}`, false); watchDir(`${lib.DIR.projects}/${n}/steps`, false); }
+  }
+  for (const d of [lib.DIR.state, lib.DIR.inbox, lib.DIR.projects, lib.DIR.wiki, lib.DIR.sessions]) fs.mkdirSync(lib.at(d), { recursive: true });
+  syncWatchers();
+  setInterval(() => { syncWatchers(); rebuild(); }, 10e3);
   setInterval(() => { for (const c of clients) c.write(': ping\n\n'); }, 20e3);
   process.on('exit', () => {
     const cur = lib.readJSON(lib.dashFile());
