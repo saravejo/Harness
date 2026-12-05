@@ -94,9 +94,25 @@ tr:last-child td { border-bottom: 0; }
 .sugg:first-of-type { border-top: 0; padding-top: 0; }
 .sugg .row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 .sugg code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 4px 8px; border-radius: 6px; background: var(--page); border: 1px solid var(--line); }
-.feed { max-height: 420px; overflow: auto; }
-.feed td { padding: 6px 10px 6px 0; font-size: 12px; }
-.feed .txt { word-break: break-word; }
+.feed { max-height: 520px; overflow: auto; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 10px; }
+.pills { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.pillbtn { font: inherit; font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--ring); background: var(--surface); color: var(--ink-2); cursor: pointer; }
+.pillbtn:hover { background: var(--wash); }
+.pillbtn[aria-pressed="true"] { background: var(--info); border-color: var(--info); color: #fff; }
+.pillbtn:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+#feed-q { font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--axis); background: var(--surface); color: var(--ink); flex: 1; min-width: 160px; max-width: 300px; }
+.ev > summary { display: grid; grid-template-columns: 78px 104px 92px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 6px 4px; border-bottom: 1px solid var(--line); cursor: pointer; list-style: none; font-size: 12px; }
+.ev > summary::-webkit-details-marker { display: none; }
+.ev > summary:hover, .ev[open] > summary { background: var(--wash); }
+.ev > summary:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.ev .chip { justify-self: start; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ev .k { color: var(--ink-2); white-space: nowrap; }
+.ev .k.bad { color: var(--critical); font-weight: 600; }
+.ev .x { word-break: break-word; }
+.evbody { padding: 8px 4px 12px; border-bottom: 1px solid var(--line); }
+.evbody pre { max-height: 320px; }
+pre.err { border-color: var(--critical); }
 .appr { flex-wrap: wrap; }
 .fb { flex-basis: 100%; display: grid; gap: 8px; }
 .fb textarea { width: 100%; font: inherit; font-size: 13px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--axis); background: var(--surface); color: var(--ink); resize: vertical; min-height: 64px; }
@@ -123,7 +139,7 @@ table.mini td { padding: 6px 10px 6px 0; font-size: 12px; }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--surface); padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; }
 .toast.on { opacity: 1; }
 @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } main { padding: 16px; } header { padding: 12px 16px; } .ttl { max-width: 200px; } }
-@media (max-width: 560px) { .appr { flex-direction: column; } .hide-sm { display: none; } .card h2 { flex-wrap: wrap; } .card h2 small { flex-basis: 100%; } }
+@media (max-width: 560px) { .appr { flex-direction: column; } .hide-sm { display: none; } .card h2 { flex-wrap: wrap; } .card h2 small { flex-basis: 100%; } .ev > summary { grid-template-columns: 62px 70px minmax(0, 1fr); } .ev .chip { display: none; } }
 </style>
 </head>
 <body>
@@ -141,7 +157,29 @@ table.mini td { padding: 6px 10px 6px 0; font-size: 12px; }
     <section class="card wide" id="sessions"></section>
     <section class="card" id="wiki"></section>
     <section class="card" id="suggestions"></section>
-    <section class="card wide" id="feed"></section>
+    <section class="card wide" id="feed-card">
+      <h2>Live activity <small>every prompt, tool call and reply is recorded · open a row for the full record</small></h2>
+      <div class="filters" role="toolbar" aria-label="Filter live activity">
+        <div class="pills" role="group" aria-label="Role">
+          <button class="pillbtn" data-act="filter" data-group="role" data-v="all">All</button>
+          <button class="pillbtn" data-act="filter" data-group="role" data-v="main">main</button>
+          <button class="pillbtn" data-act="filter" data-group="role" data-v="coordinator">coordinator</button>
+          <button class="pillbtn" data-act="filter" data-group="role" data-v="builder">builder</button>
+          <button class="pillbtn" data-act="filter" data-group="role" data-v="verifier">verifier</button>
+          <button class="pillbtn" data-act="filter" data-group="role" data-v="audit">audit-*</button>
+        </div>
+        <div class="pills" role="group" aria-label="Type">
+          <button class="pillbtn" data-act="filter" data-group="type" data-v="all">All</button>
+          <button class="pillbtn" data-act="filter" data-group="type" data-v="prompt">Prompts</button>
+          <button class="pillbtn" data-act="filter" data-group="type" data-v="tool">Tools</button>
+          <button class="pillbtn" data-act="filter" data-group="type" data-v="failure">✕ Failures only</button>
+          <button class="pillbtn" data-act="filter" data-group="type" data-v="approval">Approvals</button>
+        </div>
+        <input type="search" id="feed-q" placeholder="Search activity…" aria-label="Search activity" autocomplete="off">
+        <span class="muted small" id="feed-count" aria-live="polite"></span>
+      </div>
+      <div class="feed" id="feed"></div>
+    </section>
   </div>
 </main>
 <div class="toast" id="toast" role="status"></div>
@@ -321,8 +359,43 @@ function suggestions(list, accepted) {
   return `<h2>Suggested next activities <small>deterministic rules + audit findings</small></h2>${items || '<div class="empty">Nothing to suggest right now.</div>'}${acc}`;
 }
 
-function feed(list) {
-  return `<h2>Live activity <small>every prompt, tool call and reply is recorded</small></h2>${list.length ? `<div class="feed"><table><tbody>${list.map(e => `<tr><td class="mono muted">${esc(time(e.ts))}</td><td class="hide-sm"><span class="chip">${esc(e.who)}</span></td><td class="muted" style="white-space:nowrap">${esc(KIND[e.kind] || e.kind)}</td><td class="txt">${esc(e.text)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No activity yet.</div>'}`;
+const filt = { role: 'all', type: 'all', q: '' };
+try { Object.assign(filt, JSON.parse(localStorage.getItem('harness.feed') || '{}')); } catch {}
+const saveFilt = () => { try { localStorage.setItem('harness.feed', JSON.stringify(filt)); } catch {} };
+const syncPills = () => document.querySelectorAll('.pillbtn').forEach(b => b.setAttribute('aria-pressed', String(filt[b.dataset.group] === b.dataset.v)));
+const openEvents = new Set();
+const eventCache = new Map();
+const roleOk = (who, v) => v === 'all' || (v === 'audit' ? who.startsWith('audit-') : who === v);
+function feedList(list) {
+  const q = filt.q.trim().toLowerCase();
+  const rows = list.filter(e => roleOk(e.who, filt.role) && (filt.type === 'all' || e.cat === filt.type) && (!q || `${e.who} ${KIND[e.kind] || e.kind} ${e.text}`.toLowerCase().includes(q)));
+  $('feed-count').textContent = `${rows.length} of ${list.length}`;
+  if (!rows.length) return `<div class="empty">${list.length ? 'Nothing matches these filters.' : 'No activity yet.'}</div>`;
+  return rows.map(e => {
+    const key = `${e.sid}:${e.n}`;
+    const bad = e.cat === 'failure';
+    return `<details class="ev" data-ev="${esc(key)}"${openEvents.has(key) ? ' open' : ''}><summary><span class="mono muted">${esc(time(e.ts))}</span><span class="chip">${esc(e.who)}</span><span class="k${bad ? ' bad' : ''}">${bad ? '✕ ' : ''}${esc(KIND[e.kind] || e.kind)}</span><span class="x">${esc(e.text)}</span></summary><div class="evbody">${eventCache.get(key) || '<span class="muted">Loading…</span>'}</div></details>`;
+  }).join('');
+}
+function renderEvent(j) {
+  const m = j.meta || {};
+  const facts = [`session ${short(j.sid)}`, `line ${j.line}`, m.hook_event_name, m.tool_name, m.agent_type ? `agent ${m.agent_type}` : '', j.ms != null ? `took ${dur(j.ms)}` : '', j.outcome].filter(Boolean).map(esc).join(' · ');
+  const block = (label, text, cls) => (text ? `<div class="sub">${label}</div><pre${cls ? ` class="${cls}"` : ''}>${esc(text)}</pre>` : '');
+  return `<div class="muted small">${facts} · <span class="mono">${esc(j.file)}</span></div>${block('Input', j.input)}${block('Output', j.output)}${block('Error', j.error, 'err')}`;
+}
+async function loadEvent(d) {
+  const key = d.dataset.ev;
+  if (!d.open) { openEvents.delete(key); return; }
+  openEvents.add(key);
+  if (eventCache.has(key)) return;
+  const [sid, n] = key.split(':');
+  try {
+    const r = await fetch(`/api/event?sid=${encodeURIComponent(sid)}&n=${encodeURIComponent(n)}`, { headers: { 'x-harness-token': TOKEN } });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.statusText);
+    eventCache.set(key, renderEvent(j));
+  } catch (err) { eventCache.set(key, `<span class="muted">Could not load: ${esc(err.message)}</span>`); }
+  document.querySelectorAll('details.ev').forEach(el => { if (el.dataset.ev === key) el.querySelector('.evbody').innerHTML = eventCache.get(key); });
 }
 
 function paint(id, html) { const el = $(id); if (el._html !== html) { el.innerHTML = html; el._html = html; } }
@@ -336,7 +409,7 @@ function render() {
   paint('sessions', sessions(state.sessions));
   paint('wiki', wiki(state.wiki, state.inbox));
   paint('suggestions', suggestions(state.suggestions, state.accepted));
-  paint('feed', feed(state.feed));
+  paint('feed', feedList(state.feed));
   document.querySelectorAll('[data-since]').forEach(el => { el.textContent = ago(el.dataset.since); });
 }
 
@@ -356,6 +429,7 @@ document.addEventListener('click', async e => {
       return;
     }
     if (act === 'cancel') { editing = null; repaintApprovals(); return; }
+    if (act === 'filter') { filt[b.dataset.group] = b.dataset.v; saveFilt(); syncPills(); if (state && state.feed) paint('feed', feedList(state.feed)); return; }
     b.disabled = true;
     if (act === 'send') {
       const ed = editing, text = (drafts[ed.key] || '').trim();
@@ -385,6 +459,7 @@ document.addEventListener('keydown', e => {
 
 document.addEventListener('toggle', async e => {
   const d = e.target;
+  if (d instanceof HTMLDetailsElement && d.dataset.ev) return loadEvent(d);
   if (!(d instanceof HTMLDetailsElement) || !d.dataset.key) return;
   if (!d.open) { openDetails.delete(d.dataset.path); return; }
   openDetails.add(d.dataset.path);
@@ -405,6 +480,9 @@ function connect() {
   es.onopen = () => { $('live').classList.add('on'); $('live').lastElementChild.textContent = 'live'; };
   es.onerror = () => { $('live').classList.remove('on'); $('live').lastElementChild.textContent = 'reconnecting…'; };
 }
+syncPills();
+$('feed-q').value = filt.q;
+$('feed-q').addEventListener('input', e => { filt.q = e.target.value; saveFilt(); if (state && state.feed) paint('feed', feedList(state.feed)); });
 setInterval(() => {
   if (received) $('updated').textContent = `updated ${ago(received)}`;
   document.querySelectorAll('[data-since]').forEach(el => { el.textContent = ago(el.dataset.since); });

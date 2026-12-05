@@ -461,7 +461,7 @@ function readNew(file, cur) {
   try {
     const size = fs.fstatSync(fd).size;
     cur.reset = false;
-    if (size < (cur.offset || 0)) { cur.offset = 0; cur.rest = ''; cur.dec = null; cur.reset = true; }
+    if (size < (cur.offset || 0)) { cur.offset = 0; cur.rest = ''; cur.dec = null; cur.count = 0; cur.reset = true; }
     if (size === (cur.offset || 0)) return [];
     const buf = Buffer.alloc(size - (cur.offset || 0));
     fs.readSync(fd, buf, 0, buf.length, cur.offset || 0);
@@ -469,7 +469,14 @@ function readNew(file, cur) {
     cur.dec = cur.dec || new StringDecoder('utf8');
     const lines = ((cur.rest || '') + cur.dec.write(buf)).split('\n');
     cur.rest = lines.pop();
-    return lines.filter(l => l.trim()).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const out = [];
+    for (const l of lines) {
+      if (!l.trim()) continue;
+      const n = cur.count || 0;
+      cur.count = n + 1;
+      try { const o = JSON.parse(l); Object.defineProperty(o, '__n', { value: n }); out.push(o); } catch {}
+    }
+    return out;
   } finally { fs.closeSync(fd); }
 }
 
@@ -492,6 +499,40 @@ function scanTranscript(file, cur, acc) {
 }
 
 const FEED = new Set(['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUseFailure', 'PermissionRequest', 'PermissionDenied', 'Notification', 'SubagentStart', 'SubagentStop', 'Stop', 'StopFailure', 'SessionEnd', 'DashboardDecision']);
+const CATEGORY = { UserPromptSubmit: 'prompt', PreToolUse: 'tool', PostToolUseFailure: 'failure', StopFailure: 'failure', PermissionDenied: 'failure', PermissionRequest: 'approval', DashboardDecision: 'approval', SubagentStart: 'agent', SubagentStop: 'agent', Stop: 'reply', SessionStart: 'session', SessionEnd: 'session', Notification: 'notice' };
+const category = e => (e.hook_event_name === 'Notification' && /permission/.test(e.notification_type || '') ? 'approval' : CATEGORY[e.hook_event_name] || 'other');
+const MAX_DETAIL = 200e3;
+const shown = v => {
+  if (v === undefined || v === null || v === '') return '';
+  const s = typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+  return s.length > MAX_DETAIL ? `${s.slice(0, MAX_DETAIL)}\n… ${s.length - MAX_DETAIL} more characters in the record` : s;
+};
+function eventDetail(sid, n) {
+  const idx = Number(n);
+  if (!/^[\w-]+$/.test(String(sid || '')) || !Number.isInteger(idx) || idx < 0) return null;
+  const file = path.join(sessionDir(sid), 'events.jsonl');
+  const lines = (readText(file) || '').split('\n').filter(l => l.trim());
+  if (idx >= lines.length) return null;
+  let e;
+  try { e = JSON.parse(lines[idx]); } catch { return null; }
+  let result = null;
+  if (e.hook_event_name === 'PreToolUse' && e.tool_use_id) {
+    for (let i = idx + 1; i < lines.length && !result; i++) {
+      if (!lines[i].includes(e.tool_use_id)) continue;
+      try { const o = JSON.parse(lines[i]); if (o.tool_use_id === e.tool_use_id && /^PostToolUse/.test(o.hook_event_name)) result = o; } catch {}
+    }
+  }
+  const { tool_input, tool_response, prompt, last_assistant_message, error, message, transcript_path, ...meta } = e;
+  const failed = result && result.hook_event_name === 'PostToolUseFailure';
+  return {
+    sid, n: idx, file: rel(file), line: idx + 1, meta,
+    input: shown(tool_input ?? prompt),
+    output: shown(result ? (failed ? '' : result.tool_response) : tool_response ?? last_assistant_message ?? message),
+    error: shown(failed ? result.error : error),
+    ms: result ? result.duration_ms ?? Date.parse(result.ts) - Date.parse(e.ts) : null,
+    outcome: result ? (failed ? 'failed' : 'ok') : '',
+  };
+}
 function brief(e) {
   const ti = e.tool_input || {};
   switch (e.hook_event_name) {
@@ -583,12 +624,12 @@ class Records {
       if (s._ev.reset) { const cur = s._ev; s = newSession(d.id); s._ev = cur; this.sessions.set(d.id, s); }
       for (const e of evs) {
         applyEvent(s, e);
-        if (FEED.has(e.hook_event_name)) this.feed.push({ ts: e.ts, sid: d.id, who: e.agent_type || 'main', kind: e.hook_event_name, text: brief(e) });
+        if (FEED.has(e.hook_event_name)) this.feed.push({ ts: e.ts, sid: d.id, n: e.__n, who: e.agent_type || 'main', kind: e.hook_event_name, cat: category(e), text: brief(e) });
       }
       refreshTokens(s);
     }
     this.feed.sort((a, b) => (a.ts < b.ts ? -1 : 1));
-    this.feed = this.feed.slice(-80);
+    this.feed = this.feed.slice(-200);
     return dirs.map(d => publicSession(this.sessions.get(d.id)));
   }
 }
@@ -860,7 +901,7 @@ function dashboardState(records, pending) {
       agents: sessions.reduce((a, s) => a + s.agents.filter(x => x.status === 'running' && fresh(s)).length, 0),
     },
     sessions: sessions.slice(0, 12),
-    feed: records.feed.slice(-50).reverse(),
+    feed: records.feed.slice(-150).reverse(),
     projects: ps,
     approvals: {
       permissions: pending,
@@ -878,7 +919,7 @@ module.exports = {
   ROOT, DIR, at, rel, today, clip, arr, readText, readJSON, writeFile, writeJSON, append, logError, walk, mdFiles,
   lock, withLock, lockPath, replaceIfUnchanged, versionOf, appendToSection, reviewNote,
   parseFM, setFM, setFields, wikiIndex, searchWiki, formatHits, lintWiki, snapshotWiki, wikiHistory, snapshotInfo,
-  projects, inbox, approvalDetail, lastVerdict, addSource, record, archive, sessionDir, Records, events, totalTokens, brief,
+  projects, inbox, approvalDetail, lastVerdict, addSource, record, archive, sessionDir, Records, events, eventDetail, totalTokens, brief,
   ensureDashboard, pingDashboard, askDashboard, dashFile, guard, countComments, commentCheck, reportCheck,
   init, sessionContext, wikiStats, ruleSuggestions, dashboardState, lastAudit,
 };

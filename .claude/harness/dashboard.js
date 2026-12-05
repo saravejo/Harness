@@ -69,6 +69,10 @@ function serve() {
         return rebuild();
       }
       if (req.method === 'GET' && p === '/api/state') return send(res, 200, stateJSON);
+      if (req.method === 'GET' && p === '/api/event') {
+        const d = lib.eventDetail(url.searchParams.get('sid'), url.searchParams.get('n'));
+        return d ? send(res, 200, d) : send(res, 404, { error: 'no such event' });
+      }
       if (req.method === 'GET' && p === '/api/detail') {
         const d = lib.approvalDetail(url.searchParams.get('path'));
         return d ? send(res, 200, d) : send(res, 404, { error: 'not an approval file' });
