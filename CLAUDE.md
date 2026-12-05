@@ -2,6 +2,8 @@
 
 This folder is an Obsidian vault and a Claude Code harness. Keep everything simple (KISS).
 
+Edit mode: when the session status says **harness edit mode is ON**, you are adapting the harness itself and the rules below are suspended. Only the user switches it (`/harness-edit`).
+
 ## Folders
 - `0 - Inbox/` new sources and audit suggestions waiting for triage
 - `1 - Projects/<name>/` `plan.md`, `steps/NN-slug.md`, code in `repo/` (or the `repo:` path in plan.md)

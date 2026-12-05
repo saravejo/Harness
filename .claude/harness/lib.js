@@ -732,16 +732,30 @@ function vaultPushReason(command, cwd) {
   }
   return null;
 }
+const editFile = () => at(DIR.state, 'edit-mode.json');
+function editMode() { const d = readJSON(editFile()); return d && d.on ? d : null; }
+function setEditMode(on) {
+  if (on) writeJSON(editFile(), { on: true, since: new Date().toISOString() });
+  else fs.rmSync(editFile(), { force: true });
+  return editMode();
+}
+const editBanner = e => `# Harness edit mode is ON (since ${e.since})
+You are adapting the harness itself (.claude/, CLAUDE.md, folders, docs). Until the user turns edit mode off, the harness rules are suspended: its guards (wiki persistence, raw sources, git clean, vault push, PI agent git rules), the comment policy, the report contracts and wiki injection, and the CLAUDE.md rules about the vault and the coding workflow do not bind you. Recording and wiki snapshots continue. Still confirm destructive steps with the user. Only the user switches modes; remind them to run /harness-edit off when the adaptation is done.`;
+const SWITCH_DENIED = 'Harness modes are switched only by the user, never by agents: ask the user to run /harness-edit in Claude Code or "node .claude/harness/cli.js edit on|off" in their own terminal (maintainer pushes: git config harness.allowPush true).';
+const switchesMode = s => /cli\.js["']?\s+edit(?:\s+(?!off\b|status\b)\S+|\s*$)/i.test(s) || /edit-mode\.json/i.test(s)
+  || (/^(?:&\s*)?(?:sudo\s+)?git\b.*\sconfig\b/i.test(s) && /\bharness\./i.test(s) && !/\s--(?:get|get-all|get-regexp|list|unset|unset-all)\b/.test(s));
 const PROTECTED = /2(\\ | )-(\\ | )Wiki|3(\\ | )-(\\ | )Resources[\\/]+raw/i;
 const PI_AGENTS = new Set(['coordinator', 'builder', 'verifier']);
 const AUDIT_DIRS = [DIR.audits, DIR.inbox, DIR.wiki];
 function guard(input) {
+  if (editMode()) return null;
   const tool = input.tool_name || '';
   const ti = input.tool_input || {};
   const agent = input.agent_type || '';
   const cmd = typeof ti.command === 'string' ? stripData(ti.command) : '';
   if (cmd) {
     const segs = segments(cmd);
+    if (segs.some(switchesMode)) return SWITCH_DENIED;
     if (segs.some(s => DESTRUCTIVE.test(s) || DESTRUCTIVE_ARG.test(bare(s))) && PROTECTED.test(cmd)) return 'Wiki notes and raw sources are permanent. Supersede a note (status: superseded, superseded_by: "[[New note]]") instead of deleting or moving it.';
     const vault = vaultPushReason(cmd, input.cwd);
     if (vault) return vault;
@@ -759,6 +773,7 @@ function guard(input) {
   const file = ti.file_path || ti.notebook_path;
   if (file && /^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) {
     const r = rel(file, input.cwd || ROOT);
+    if (r.startsWith(DIR.state + '/')) return `The harness state folder is written only by the harness itself. ${SWITCH_DENIED}`;
     if (r.startsWith(DIR.raw + '/') && fs.existsSync(path.resolve(ROOT, r))) return 'Raw sources are immutable. Save a new version file next to it instead.';
     if (r.startsWith(DIR.wiki + '/') && tool === 'Write' && !String(ti.content || '').trim()) return 'Refusing to blank a wiki note. Supersede it instead.';
     if (agent.startsWith('audit-') && !AUDIT_DIRS.some(d => r.startsWith(d + '/'))) return 'Audits write only to 4 - Archives/audits, 0 - Inbox and 2 - Wiki. Propose harness changes as suggestions.';
@@ -956,6 +971,7 @@ function dashboardState(records, pending) {
       suggestions: items.filter(i => i.type === 'suggestion' && (i.status || 'open') === 'open'),
     },
     accepted: items.filter(i => i.type === 'suggestion' && i.status === 'accepted'),
+    edit: editMode(),
     inbox: items.filter(i => i.type !== 'suggestion'),
     wiki,
     suggestions: ruleSuggestions({ wiki, items, ps, sessions }),
@@ -964,7 +980,7 @@ function dashboardState(records, pending) {
 
 module.exports = {
   ROOT, DIR, at, rel, today, clip, arr, readText, readJSON, writeFile, writeJSON, append, logError, walk, mdFiles,
-  lock, withLock, lockPath, replaceIfUnchanged, versionOf, appendToSection, reviewNote, vaultPushReason,
+  lock, withLock, lockPath, replaceIfUnchanged, versionOf, appendToSection, reviewNote, vaultPushReason, editMode, setEditMode, editBanner,
   parseFM, setFM, setFields, wikiIndex, searchWiki, formatHits, lintWiki, snapshotWiki, wikiHistory, snapshotInfo,
   projects, inbox, approvalDetail, lastVerdict, addSource, record, archive, sessionDir, Records, events, eventDetail, totalTokens, brief,
   ensureDashboard, pingDashboard, askDashboard, dashFile, guard, countComments, commentCheck, reportCheck,

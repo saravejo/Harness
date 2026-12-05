@@ -27,6 +27,6 @@ The hooks are the Model Tool Protocol (MTP) layer: deterministic code that runs 
 | Stop | Copies transcripts and snapshots the wiki |
 | Every event | Appended to the session record |
 
-Code: `.claude/harness/hook.js`. Wiring: `.claude/settings.json`.
+Code: `.claude/harness/hook.js`. Wiring: `.claude/settings.json`. Edit mode (`/harness-edit`) suspends these rules while you adapt the harness; recording continues.
 
 Related: [[How are sessions recorded]]

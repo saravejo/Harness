@@ -7,14 +7,19 @@ const event = process.argv[2] || '';
 
 const handlers = {
   async SessionStart(input) {
-    lib.init();
+    const edit = lib.editMode();
+    if (!edit) lib.init();
     const auto = process.env.HARNESS_DASHBOARD !== 'off' && ['startup', 'resume'].includes(input.source);
     const dash = auto ? await lib.ensureDashboard() : null;
-    const out = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: lib.sessionContext(dash) } };
-    if (dash && dash.started) out.systemMessage = `Harness dashboard: ${dash.url}`;
+    const out = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: edit ? lib.editBanner(edit) : lib.sessionContext(dash) } };
+    const notes = [];
+    if (edit) notes.push('Harness edit mode is ON: its rules are suspended. Run /harness-edit off when you are done.');
+    if (dash && dash.started) notes.push(`Harness dashboard: ${dash.url}`);
+    if (notes.length) out.systemMessage = notes.join(' ');
     return out;
   },
   UserPromptSubmit(input) {
+    if (lib.editMode()) return null;
     const hits = lib.searchWiki(input.prompt || '');
     return hits.length ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: lib.formatHits(hits) } } : null;
   },
@@ -24,10 +29,12 @@ const handlers = {
   },
   PermissionRequest: input => lib.askDashboard(input),
   PostToolUse(input) {
+    if (lib.editMode()) return null;
     const reason = lib.commentCheck(input);
     return reason ? { decision: 'block', reason } : null;
   },
   SubagentStop(input) {
+    if (lib.editMode()) return null;
     const reason = lib.reportCheck(input);
     return reason ? { decision: 'block', reason } : null;
   },

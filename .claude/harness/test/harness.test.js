@@ -111,6 +111,39 @@ test('agents never push the vault or open PRs from it, only from project repos',
   assert.match(g('git push'), VAULT_RULE);
 });
 
+test('edit mode suspends the rules, and only the user can switch it', () => {
+  const CLI = path.join(VAULT, '.claude', 'harness', 'cli.js');
+  const g = (tool_name, tool_input, agent_type) => lib.guard({ tool_name, tool_input, agent_type, cwd: VAULT });
+  const cli = (...a) => spawnSync(process.execPath, [CLI, 'edit', ...a], { encoding: 'utf8' }).stdout;
+  for (const c of ['node .claude/harness/cli.js edit on', 'node ".claude/harness/cli.js" edit', 'echo {"on":true} > .claude/state/edit-mode.json', 'git config harness.allowPush true', 'git -C . config --local harness.editMode true']) assert.match(g('Bash', { command: c }), /switched only by the user/, c);
+  assert.match(g('Write', { file_path: path.join(VAULT, '.claude/state/edit-mode.json'), content: '{"on":true}' }), /written only by the harness/);
+  for (const c of ['node .claude/harness/cli.js edit off', 'node .claude/harness/cli.js edit status', 'git config --get harness.allowPush', 'git config --unset harness.allowPush']) assert.equal(g('Bash', { command: c }), null, c);
+  assert.equal(lib.editMode(), null);
+
+  assert.match(cli('on'), /edit mode is ON/);
+  assert.ok(lib.editMode().since);
+  for (const c of ['rm "2 - Wiki/questions/Big.md"', 'git clean -fdx', 'git push', 'node .claude/harness/cli.js edit on']) assert.equal(g('Bash', { command: c }), null, c);
+  assert.equal(g('Write', { file_path: path.join(VAULT, '2 - Wiki/x.md'), content: ' ' }), null);
+  assert.ok(lib.dashboardState(new lib.Records(), []).edit);
+  const base = { session_id: 's-edit', transcript_path: path.join(VAULT, 'tx', 's-edit.jsonl'), cwd: VAULT };
+  const start = hook('SessionStart', { ...base, source: 'startup' });
+  assert.match(start.hookSpecificOutput.additionalContext, /edit mode is ON/);
+  assert.match(start.systemMessage, /edit mode is ON/);
+  assert.equal(hook('UserPromptSubmit', { ...base, prompt: 'How do I ingest a pdf?' }), null);
+  assert.equal(hook('PostToolUse', { ...base, tool_name: 'Write', tool_use_id: 'e1', tool_input: { file_path: 'x.ts', content: '// 1\n// 2\n// 3\nconst a = 1;' }, tool_response: {} }), null);
+  assert.equal(hook('SubagentStop', { ...base, agent_type: 'builder', agent_id: 'e-b', last_assistant_message: 'done' }), null);
+  const ev = fs.readFileSync(path.join(lib.sessionDir('s-edit'), 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(ev.map(e => e.hook_event_name), ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'SubagentStop'], 'recording continues in edit mode');
+
+  assert.match(cli('status'), /ON/);
+  assert.match(cli('off'), /OFF/);
+  assert.match(g('Bash', { command: 'git clean -fdx' }), /git clean/);
+  assert.match(hook('UserPromptSubmit', { ...base, prompt: 'How do I ingest a pdf?' }).hookSpecificOutput.additionalContext, /ingest a source/);
+  assert.match(cli(), /ON/);
+  assert.match(cli(), /OFF/);
+  assert.match(cli('maybe'), /usage/);
+});
+
 test('comment policy counts comments per language', () => {
   const js = Array.from({ length: 50 }, (_, i) => `const v${i} = ${i};`).join('\n');
   assert.equal(lib.commentCheck({ tool_name: 'Write', tool_input: { file_path: 'a.js', content: '// why\n' + js } }), null);

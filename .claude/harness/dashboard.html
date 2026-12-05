@@ -28,6 +28,7 @@ header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .01em;
 .live i { width: 8px; height: 8px; border-radius: 50%; background: var(--axis); }
 .live.on i { background: var(--good); box-shadow: 0 0 0 3px color-mix(in srgb, var(--good) 25%, transparent); }
 .spacer { flex: 1; }
+.badge { font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 999px; background: var(--warning); color: #0b0b0b; }
 main { max-width: 1320px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 16px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 12px; }
 .tile { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 14px; }
@@ -146,6 +147,7 @@ table.mini td { padding: 6px 10px 6px 0; font-size: 12px; }
 <header>
   <h1>Harness</h1>
   <span class="live" id="live"><i></i><span>connecting…</span></span>
+  <span class="badge" id="edit-badge" hidden>Edit mode · harness rules off</span>
   <span class="spacer"></span>
   <span class="muted" id="updated" style="font-size:12px"></span>
 </header>
@@ -401,6 +403,9 @@ async function loadEvent(d) {
 function paint(id, html) { const el = $(id); if (el._html !== html) { el.innerHTML = html; el._html = html; } }
 function render() {
   if (!state || !state.totals) return;
+  const badge = $('edit-badge');
+  badge.hidden = !state.edit;
+  badge.title = state.edit ? `Since ${state.edit.since}. Turn off with /harness-edit off.` : '';
   const waiting = state.approvals.permissions.length + state.approvals.plans.length + state.approvals.suggestions.length;
   document.title = waiting ? `(${waiting}) Harness` : 'Harness';
   paint('tiles', tiles(state));

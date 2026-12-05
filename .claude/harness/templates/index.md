@@ -28,6 +28,7 @@ Start with [[overview|Vault overview]]. See [[hot|Recent context]] and
 - [[How do I approve actions from the dashboard]]
 - [[How does the harness improve itself]]
 - [[How does the harness handle concurrent writers]]
+- [[How do I adapt the harness to my needs]]
 
 ## Questions
 

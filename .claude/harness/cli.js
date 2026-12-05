@@ -41,7 +41,9 @@ const USAGE = `Harness CLI (deterministic tools)
   records [--since 24h] [--kind K] [--session ID] [--json] [--full]
           K = sessions (default) | prompts | messages | tools | failures | agents | permissions
   suggest [--json]                       deterministic next-activity suggestions
-  dashboard                              start the dashboard if needed and print its URL`;
+  dashboard                              start the dashboard if needed and print its URL
+  edit [on|off|status]                   harness edit mode: suspends the harness rules while you adapt the harness
+                                         (no argument toggles; only you can turn it on, agents are blocked)`;
 
 function lintText(r) {
   const out = [`${r.notes} notes · ${r.dead.length} dead · ${r.ambiguous.length} ambiguous · ${r.orphans.length} orphans · ${r.unindexed.length} unindexed · ${r.missing.length} missing frontmatter · ${r.empty.length} empty sections · ${r.oversized.length} oversized · ${r.duplicates.length} duplicate names`];
@@ -127,6 +129,14 @@ async function main() {
       return json ? s : s.map(x => `- ${x.title} — ${x.why}\n  prompt: ${x.prompt}`).join('\n') || 'nothing to suggest';
     }
     case 'dashboard': { const d = await lib.ensureDashboard(); return d ? d.url : 'dashboard failed to start'; }
+    case 'edit': {
+      const want = { on: true, off: false, status: undefined }[args[0]];
+      if (args[0] && !(args[0] in { on: 1, off: 1, status: 1 })) return 'usage: edit [on|off|status]';
+      const st = args[0] === 'status' ? lib.editMode() : lib.setEditMode(args[0] ? want : !lib.editMode());
+      return st
+        ? `Harness edit mode is ON (since ${st.since}). The harness rules are suspended while you adapt the harness; recording and wiki snapshots continue. Turn it off with /harness-edit off or "node .claude/harness/cli.js edit off".`
+        : 'Harness edit mode is OFF. All harness rules apply.';
+    }
     default: return USAGE;
   }
 }
