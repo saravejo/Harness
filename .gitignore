@@ -1,0 +1,33 @@
+# Runtime state and full session records (they can contain secrets)
+.claude/state/
+.claude/settings.local.json
+4 - Archives/sessions/
+
+# Personal vault content stays local because the GitHub repo is public.
+# Remove this block if the repo is private and you want your notes on GitHub.
+0 - Inbox/*
+!0 - Inbox/README.md
+1 - Projects/*
+!1 - Projects/README.md
+2 - Wiki/*
+!2 - Wiki/harness/
+3 - Resources/*
+!3 - Resources/README.md
+4 - Archives/*
+!4 - Archives/README.md
+
+# Obsidian session state
+.obsidian/workspace*.json
+.trash/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+.git-credentials
+
+# OS and tooling
+.DS_Store
+Thumbs.db
+node_modules/
