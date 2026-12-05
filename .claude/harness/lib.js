@@ -685,10 +685,53 @@ async function askDashboard(input) {
   return null;
 }
 
-const AT_CMD = String.raw`(?:^|[;&|(\n\x60]|\$\()\s*(?:sudo\s+)?`;
-const DESTRUCTIVE = new RegExp(`${AT_CMD}(?:rm|rmdir|del|erase|rd|unlink|shred|mv|move|ren|rename|Remove-Item|Move-Item|Rename-Item|ri|mi|rni|git\\s+(?:rm|mv))(?:\\s|$)|\\bxargs\\s+rm\\b|-exec\\s+rm\\b|\\s-delete\\b`, 'i');
-const GIT_CLEAN_X = new RegExp(`${AT_CMD}git\\s+clean\\b[^;&|\\n]*\\s-\\w*[xX]`);
 const stripData = cmd => cmd.replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2[ \t]*(?=\n|$)/g, '<<data').replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, '@data@');
+function segments(cmd) {
+  const out = [];
+  let cur = '', q = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (q) { cur += ch; if (ch === q && cmd[i - 1] !== '\\') q = null; continue; }
+    if (ch === '"' || ch === "'") { q = ch; cur += ch; continue; }
+    const two = cmd.slice(i, i + 2);
+    if (two === '&&' || two === '||' || two === '$(') { out.push(cur); cur = ''; i++; continue; }
+    if (ch === ';' || ch === '|' || ch === '\n' || ch === '`') { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  out.push(cur);
+  return out.map(s => s.trim().replace(/^\(\s*/, '')).filter(Boolean);
+}
+const bare = s => s.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""');
+const HEAD = String.raw`^(?:&\s*)?(?:sudo\s+)?`;
+const DESTRUCTIVE = new RegExp(`${HEAD}(?:rm|rmdir|del|erase|rd|unlink|shred|mv|move|ren|rename|Remove-Item|Move-Item|Rename-Item|ri|mi|rni|git\\s+(?:rm|mv))(?:\\s|$)`, 'i');
+const DESTRUCTIVE_ARG = /\bxargs\s+rm\b|-exec\s+rm\b|\s-delete\b/i;
+const GIT_CLEAN_X = new RegExp(`${HEAD}git\\s+clean\\b.*\\s-\\w*[xX]`);
+const ARG = String.raw`("[^"]*"|'[^']*'|\S+)`;
+const GIT_PUSH = new RegExp(String.raw`${HEAD}git\s+(?:(?:-C|-c)\s+${ARG}\s+|--?[\w-]+(?:=\S+)?\s+)*push\b`);
+const GH_WRITE = new RegExp(String.raw`${HEAD}gh\s+(?:pr\s+(?:create|merge|edit|ready|reopen)|repo\s+(?:fork|create|sync|edit))\b`);
+const GH_MERGE = new RegExp(String.raw`${HEAD}gh\s+pr\s+merge\b`);
+const VERIFIER_WRITE = new RegExp(String.raw`${HEAD}(?:git\s+(?:commit|push|merge|rebase|reset|cherry-pick|revert|am)\b|gh\s+pr\s+(?:merge|close|edit|ready|review|create)\b)`);
+const unq = s => s.replace(/^(['"])(.*)\1$/, '$2');
+const gitOut = (dir, args) => { try { return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 4000 }).trim(); } catch { return ''; } };
+const samePath = (a, b) => (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b));
+const VAULT_PUSH = 'This folder is your local vault, a clone of the harness template: agents never push it or open PRs from it. Push and open PRs only inside a project\'s own repository (1 - Projects/<name>/repo). Template maintainers can allow it in their own clone with: git config harness.allowPush true';
+function vaultPushReason(command, cwd) {
+  if (!/\bgit\b[\s\S]*\bpush\b|\bgh\s+(?:pr|repo)\b/.test(command)) return null;
+  if (gitOut(ROOT, ['config', '--bool', 'harness.allowPush']) === 'true') return null;
+  const m = /[:/]([^/:\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(gitOut(ROOT, ['remote', 'get-url', 'origin']));
+  const slug = m ? m[1].toLowerCase() : '';
+  let dir = path.resolve(ROOT, cwd || '.');
+  for (const s of segments(command)) {
+    const cd = new RegExp(String.raw`^(?:cd(?:\s+/d)?|Set-Location|sl|pushd)\s+(?:-Path\s+)?${ARG}\s*$`, 'i').exec(s);
+    if (cd) { dir = path.resolve(dir, unq(cd[1])); continue; }
+    if (!GIT_PUSH.test(s) && !GH_WRITE.test(s)) continue;
+    if (slug && s.toLowerCase().includes(slug)) return VAULT_PUSH;
+    const c = new RegExp(String.raw`\bgit\s+(?:.*?\s)?-C\s+${ARG}`).exec(s);
+    const top = gitOut(c ? path.resolve(dir, unq(c[1])) : dir, ['rev-parse', '--show-toplevel']);
+    if (top && samePath(top, ROOT)) return VAULT_PUSH;
+  }
+  return null;
+}
 const PROTECTED = /2(\\ | )-(\\ | )Wiki|3(\\ | )-(\\ | )Resources[\\/]+raw/i;
 const PI_AGENTS = new Set(['coordinator', 'builder', 'verifier']);
 const AUDIT_DIRS = [DIR.audits, DIR.inbox, DIR.wiki];
@@ -698,16 +741,20 @@ function guard(input) {
   const agent = input.agent_type || '';
   const cmd = typeof ti.command === 'string' ? stripData(ti.command) : '';
   if (cmd) {
-    if (DESTRUCTIVE.test(cmd) && PROTECTED.test(cmd)) return 'Wiki notes and raw sources are permanent. Supersede a note (status: superseded, superseded_by: "[[New note]]") instead of deleting or moving it.';
-    if (GIT_CLEAN_X.test(cmd)) return 'git clean -x/-X would delete ignored vault content (wiki, inbox, records). Remove specific paths instead.';
+    const segs = segments(cmd);
+    if (segs.some(s => DESTRUCTIVE.test(s) || DESTRUCTIVE_ARG.test(bare(s))) && PROTECTED.test(cmd)) return 'Wiki notes and raw sources are permanent. Supersede a note (status: superseded, superseded_by: "[[New note]]") instead of deleting or moving it.';
+    const vault = vaultPushReason(cmd, input.cwd);
+    if (vault) return vault;
+    if (segs.some(s => GIT_CLEAN_X.test(bare(s)))) return 'git clean -x/-X would delete ignored vault content (wiki, inbox, records). Remove specific paths instead.';
     if (PI_AGENTS.has(agent)) {
-      const push = cmd.split(new RegExp(`${AT_CMD}git\\s+push\\b`))[1];
-      if (push !== undefined && /\s(--force|-f)(\s|$)/.test(push)) return 'No force push. Use --force-with-lease on your own step branch if history must change.';
-      if (push !== undefined && /\s(\S+:)?(main|master)(\s|$)/.test(push)) return 'Never push to main/master. Push the step branch and open a PR (one verifiable outcome per PR).';
-      if (/--no-verify\b/.test(cmd)) return 'Do not skip hooks with --no-verify. Fix the failing check.';
-      if (/\bgh\s+pr\s+merge\b/.test(cmd)) return 'PRs are merged after the user reviews the milestone.';
+      const push = segs.find(s => GIT_PUSH.test(s));
+      const args = push === undefined ? undefined : ' ' + push.slice(push.search(/\bpush\b/) + 4);
+      if (args !== undefined && /\s(--force|-f)(\s|$)/.test(args)) return 'No force push. Use --force-with-lease on your own step branch if history must change.';
+      if (args !== undefined && /\s(\S+:)?(main|master)(\s|$)/.test(args)) return 'Never push to main/master. Push the step branch and open a PR (one verifiable outcome per PR).';
+      if (segs.some(s => /^(?:&\s*)?git\b/.test(s) && /--no-verify\b/.test(bare(s)))) return 'Do not skip hooks with --no-verify. Fix the failing check.';
+      if (segs.some(s => GH_MERGE.test(s))) return 'PRs are merged after the user reviews the milestone.';
     }
-    if (agent === 'verifier' && /\bgit\s+(commit|push|merge|rebase|reset|cherry-pick|revert|am)\b|\bgh\s+pr\s+(merge|close|edit|ready|review|create)\b/.test(cmd)) return 'The verifier tests and reports; it never changes branches or PRs.';
+    if (agent === 'verifier' && segs.some(s => VERIFIER_WRITE.test(s))) return 'The verifier tests and reports; it never changes branches or PRs.';
   }
   const file = ti.file_path || ti.notebook_path;
   if (file && /^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) {
@@ -917,7 +964,7 @@ function dashboardState(records, pending) {
 
 module.exports = {
   ROOT, DIR, at, rel, today, clip, arr, readText, readJSON, writeFile, writeJSON, append, logError, walk, mdFiles,
-  lock, withLock, lockPath, replaceIfUnchanged, versionOf, appendToSection, reviewNote,
+  lock, withLock, lockPath, replaceIfUnchanged, versionOf, appendToSection, reviewNote, vaultPushReason,
   parseFM, setFM, setFields, wikiIndex, searchWiki, formatHits, lintWiki, snapshotWiki, wikiHistory, snapshotInfo,
   projects, inbox, approvalDetail, lastVerdict, addSource, record, archive, sessionDir, Records, events, eventDetail, totalTokens, brief,
   ensureDashboard, pingDashboard, askDashboard, dashFile, guard, countComments, commentCheck, reportCheck,

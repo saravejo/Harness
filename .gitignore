@@ -3,8 +3,8 @@
 .claude/settings.local.json
 4 - Archives/sessions/
 
-# Personal vault content stays local because the GitHub repo is public.
-# Remove this block if the repo is private and you want your notes on GitHub.
+# Your vault content stays out of the harness's git history, so `git pull`
+# updates the harness without ever touching your notes, projects or records.
 0 - Inbox/*
 !0 - Inbox/README.md
 1 - Projects/*

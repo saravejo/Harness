@@ -22,6 +22,7 @@ Shared files are written under cross-process locks. Exit code 3 from `set` means
 ## Coding (PI agents)
 - `/build <project>` runs coordinator → builders in parallel → verifier on an approved plan.
 - One independently verifiable outcome per PR. Never push to main.
+- Push and open PRs only inside a project's own repository (`1 - Projects/<name>/repo`), never from this vault. A hook enforces it.
 - Comments: only the non-obvious why, about 2% of lines at most. A hook flags more.
 - Test empirically: run it and keep the command and its output as evidence. Never claim a result you did not observe.
 - UI work: verify in a real browser with the chrome-devtools MCP tools.
