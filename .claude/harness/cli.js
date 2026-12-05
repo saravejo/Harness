@@ -35,7 +35,9 @@ const USAGE = `Harness CLI (deterministic tools)
   inbox [--json]                         files in 0 - Inbox waiting for /wiki-ingest
   source add <file> [--move]             copy a source into 3 - Resources/raw (create-only, sha256); --move empties the inbox copy
   steps [project] [--ready] [--json]     project steps with status; --ready = dependencies done
-  set <file.md> key=value …              update frontmatter fields (also sets updated)
+  set <file.md> key=value … [--expect key=value,…] [--if-version V]
+                                         update frontmatter fields under a lock; refuses stale edits
+                                         exit 3 = changed by someone else (re-read, don't force), exit 4 = busy (retry)
   records [--since 24h] [--kind K] [--session ID] [--json] [--full]
           K = sessions (default) | prompts | messages | tools | failures | agents | permissions
   suggest [--json]                       deterministic next-activity suggestions
@@ -113,12 +115,11 @@ async function main() {
     case 'set': {
       const [file, ...pairs] = args;
       if (!file || !pairs.length) return 'usage: set <file.md> key=value …';
-      const fields = Object.fromEntries(pairs.map(p => {
-        const i = p.indexOf('=');
-        const v = p.slice(i + 1);
-        return [p.slice(0, i), /^\[.*\]$/.test(v) ? v.slice(1, -1).split(',').map(x => x.trim()).filter(Boolean) : v];
-      }));
-      return `updated ${lib.setFields(file, fields)}`;
+      const kv = p => { const i = p.indexOf('='); return [p.slice(0, i), p.slice(i + 1)]; };
+      const fields = Object.fromEntries(pairs.map(kv).map(([k, v]) => [k, /^\[.*\]$/.test(v) ? v.slice(1, -1).split(',').map(x => x.trim()).filter(Boolean) : v]));
+      const expect = typeof flags.expect === 'string' ? Object.fromEntries(flags.expect.split(',').map(kv)) : {};
+      const r = lib.setFields(file, fields, { expect, ifVersion: typeof flags['if-version'] === 'string' ? flags['if-version'] : undefined });
+      return `updated ${r.path} (version ${r.version})`;
     }
     case 'records': return records();
     case 'suggest': {
@@ -130,4 +131,4 @@ async function main() {
   }
 }
 
-main().then(print, e => { process.stderr.write(`${e.message}\n`); process.exitCode = 1; });
+main().then(print, e => { process.stderr.write(`${e.message}\n`); process.exitCode = { ESTALE: 3, ELOCKED: 4 }[e.code] || 1; });

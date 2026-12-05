@@ -163,10 +163,11 @@ function approvals(a) {
   const n = a.permissions.length + a.plans.length + a.suggestions.length;
   document.title = n ? `(${n}) Harness` : 'Harness';
   const perms = a.permissions.map(p => `<div class="appr"><div class="main"><span class="pill">${esc(p.tool_name)}</span> <span class="muted">${esc(p.agent_type || 'main')} · session ${esc(short(p.session_id))} · waiting <span data-since="${esc(p.ts)}"></span></span><pre>${esc(detail(p.tool_input))}</pre></div><div class="btns"><button class="btn primary" data-act="perm" data-id="${esc(p.id)}" data-v="allow">Allow</button><button class="btn" data-act="perm" data-id="${esc(p.id)}" data-v="deny">Deny</button></div></div>`);
+  const act = (path, from, to, label, primary) => `<button class="btn${primary ? ' primary' : ''}" data-act="file" data-path="${esc(path)}" data-expect="${esc(from)}" data-v="${to}">${label}</button>`;
   const plans = a.plans.map(p => p.status === 'proposed'
-    ? `<div class="appr"><div class="main"><span class="pill">Plan</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div></div><div class="btns"><button class="btn primary" data-act="file" data-path="${esc(p.path)}" data-v="approved">Approve plan</button><button class="btn" data-act="file" data-path="${esc(p.path)}" data-v="draft">Back to draft</button></div></div>`
-    : `<div class="appr"><div class="main"><span class="pill">Milestone review</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)} · evidence in “Milestone evidence”</div></div><div class="btns"><button class="btn primary" data-act="file" data-path="${esc(p.path)}" data-v="done">Accept milestone</button><button class="btn" data-act="file" data-path="${esc(p.path)}" data-v="building">Request changes</button></div></div>`);
-  const sugg = a.suggestions.map(s => `<div class="appr"><div class="main"><span class="pill">Suggestion</span> <b>${esc(s.title)}</b> <span class="muted">from ${esc(s.source || 'audit')}</span>${s.prompt ? `<div class="muted mono">${esc(s.prompt)}</div>` : ''}<div class="muted mono">${esc(s.path)}</div></div><div class="btns"><button class="btn primary" data-act="file" data-path="${esc(s.path)}" data-v="accepted">Accept</button><button class="btn" data-act="file" data-path="${esc(s.path)}" data-v="dismissed">Dismiss</button></div></div>`);
+    ? `<div class="appr"><div class="main"><span class="pill">Plan</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)}</div></div><div class="btns">${act(p.path, p.status, 'approved', 'Approve plan', true)}${act(p.path, p.status, 'draft', 'Back to draft')}</div></div>`
+    : `<div class="appr"><div class="main"><span class="pill">Milestone review</span> <b>${esc(p.title)}</b><div class="muted mono">${esc(p.path)} · evidence in “Milestone evidence”</div></div><div class="btns">${act(p.path, p.status, 'done', 'Accept milestone', true)}${act(p.path, p.status, 'building', 'Request changes')}</div></div>`);
+  const sugg = a.suggestions.map(s => `<div class="appr"><div class="main"><span class="pill">Suggestion</span> <b>${esc(s.title)}</b> <span class="muted">from ${esc(s.source || 'audit')}</span>${s.prompt ? `<div class="muted mono">${esc(s.prompt)}</div>` : ''}<div class="muted mono">${esc(s.path)}</div></div><div class="btns">${act(s.path, s.status || 'open', 'accepted', 'Accept', true)}${act(s.path, s.status || 'open', 'dismissed', 'Dismiss')}</div></div>`);
   return `<h2>Approvals <span class="count ${n ? '' : 'zero'}">${n}</span><small>Permission requests wait here while this page is open, then fall back to Claude's own prompt.</small></h2>${n ? [...perms, ...plans, ...sugg].join('') : '<div class="empty">Nothing is waiting for you.</div>'}`;
 }
 
@@ -250,7 +251,7 @@ document.addEventListener('click', async e => {
     if (b.dataset.act === 'copy') { await navigator.clipboard.writeText(b.dataset.text); toast('Copied — paste it into Claude'); return; }
     b.disabled = true;
     if (b.dataset.act === 'perm') await post(`/api/approvals/${b.dataset.id}`, { decision: b.dataset.v });
-    if (b.dataset.act === 'file') await post('/api/action', { path: b.dataset.path, status: b.dataset.v });
+    if (b.dataset.act === 'file') await post('/api/action', { path: b.dataset.path, status: b.dataset.v, expect: b.dataset.expect });
     toast('Done');
   } catch (err) { toast(err.message); b.disabled = false; }
 });

@@ -60,6 +60,7 @@ Each topic is one short note in the wiki:
 - [How does the build pipeline work?](<2 - Wiki/harness/How does the build pipeline work.md>)
 - [How do I approve actions from the dashboard?](<2 - Wiki/harness/How do I approve actions from the dashboard.md>)
 - [How does the harness improve itself?](<2 - Wiki/harness/How does the harness improve itself.md>)
+- [How does the harness handle concurrent writers?](<2 - Wiki/harness/How does the harness handle concurrent writers.md>)
 
 ## Deterministic CLI
 

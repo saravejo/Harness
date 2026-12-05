@@ -101,8 +101,14 @@ function serve() {
         const text = lib.readText(lib.at(r));
         if (text === null) return send(res, 404, { error: 'file not found' });
         if (rule.type && lib.parseFM(text).data.type !== rule.type) return send(res, 400, { error: 'wrong note type' });
-        lib.setFields(r, { status: b.status });
-        note('_dashboard', { path: r, decision: b.status });
+        try {
+          lib.setFields(r, { status: b.status }, { expect: typeof b.expect === 'string' ? { status: b.expect } : {} });
+        } catch (e) {
+          if (e.code !== 'ESTALE' && e.code !== 'ELOCKED') throw e;
+          rebuild(true);
+          return send(res, e.code === 'ESTALE' ? 409 : 503, { error: e.message });
+        }
+        note('_dashboard', { path: r, decision: b.status, expected: b.expect || '' });
         rebuild(true);
         return send(res, 200, { ok: true });
       }

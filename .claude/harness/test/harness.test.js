@@ -201,8 +201,12 @@ test('dashboard serves state, guards tokens and routes approvals', { timeout: 30
     assert.ok(recorded.includes('"decision":"deny"') && recorded.includes('"decision":"allow"'));
 
     W('0 - Inbox/suggestion - x.md', '---\ntype: suggestion\ntitle: X\nstatus: open\n---\nwhy\n');
-    const ok = await fetch(`${info.url}/api/action`, { method: 'POST', headers, body: JSON.stringify({ path: '0 - Inbox/suggestion - x.md', status: 'accepted' }) });
+    const ok = await fetch(`${info.url}/api/action`, { method: 'POST', headers, body: JSON.stringify({ path: '0 - Inbox/suggestion - x.md', status: 'accepted', expect: 'open' }) });
     assert.equal(ok.status, 200);
+    assert.equal(lib.parseFM(fs.readFileSync(path.join(VAULT, '0 - Inbox/suggestion - x.md'), 'utf8')).data.status, 'accepted');
+    const stale = await fetch(`${info.url}/api/action`, { method: 'POST', headers, body: JSON.stringify({ path: '0 - Inbox/suggestion - x.md', status: 'dismissed', expect: 'open' }) });
+    assert.equal(stale.status, 409);
+    assert.match((await stale.json()).error, /expected status=open but found status=accepted/);
     assert.equal(lib.parseFM(fs.readFileSync(path.join(VAULT, '0 - Inbox/suggestion - x.md'), 'utf8')).data.status, 'accepted');
     const bad = await fetch(`${info.url}/api/action`, { method: 'POST', headers, body: JSON.stringify({ path: '../CLAUDE.md', status: 'accepted' }) });
     assert.equal(bad.status, 400);

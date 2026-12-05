@@ -16,7 +16,8 @@ This folder is an Obsidian vault and a Claude Code harness. Keep everything simp
 
 ## Deterministic tools first
 Prefer `node .claude/harness/cli.js <command>` over reasoning or ad-hoc scripts:
-`wiki search|lint|snapshot|history`, `inbox`, `source add`, `steps [project] --ready`, `set <file.md> key=value`, `records --since 24h --kind …`, `suggest`, `dashboard`.
+`wiki search|lint|snapshot|history`, `inbox`, `source add`, `steps [project] --ready`, `set <file.md> key=value --expect status=<what you read>`, `records --since 24h --kind …`, `suggest`, `dashboard`.
+Shared files are written under cross-process locks. Exit code 3 from `set` means someone else changed the file first: re-read it, never force.
 
 ## Coding (PI agents)
 - `/build <project>` runs coordinator → builders in parallel → verifier on an approved plan.
