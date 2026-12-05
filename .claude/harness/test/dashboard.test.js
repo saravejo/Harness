@@ -153,3 +153,42 @@ test('rejecting a plan or milestone appends the feedback under Review notes', { 
     assert.match(text, /Keep the API stable\.\n- [^\n]+ · review → building · Fix the flaky test\.\n$/);
   } finally { d.proc.kill(); }
 });
+
+test('feed items carry session, line and category, and expand to the full record', { timeout: 30000 }, async () => {
+  const ev = (name, extra) => lib.record({ session_id: 's-feed', hook_event_name: name, ...extra });
+  const long = `npm run build -- ${'--flag '.repeat(60)}`;
+  ev('UserPromptSubmit', { prompt: 'Build the app' });
+  ev('PreToolUse', { tool_name: 'Bash', tool_use_id: 'tu1', agent_type: 'builder', tool_input: { command: long } });
+  ev('PostToolUse', { tool_name: 'Bash', tool_use_id: 'tu1', agent_type: 'builder', tool_input: { command: long }, tool_response: { stdout: 'built 12 files' }, duration_ms: 1234 });
+  ev('PreToolUse', { tool_name: 'Bash', tool_use_id: 'tu2', agent_type: 'verifier', tool_input: { command: 'npm test' } });
+  ev('PostToolUseFailure', { tool_name: 'Bash', tool_use_id: 'tu2', agent_type: 'verifier', error: 'Exit code 1: 2 tests failed' });
+  ev('PermissionRequest', { tool_name: 'Bash', tool_input: { command: 'git push' } });
+  ev('PreToolUse', { tool_name: 'Read', tool_use_id: 'tu3', tool_input: { file_path: 'big.txt' } });
+  ev('PostToolUse', { tool_name: 'Read', tool_use_id: 'tu3', tool_response: { content: 'x'.repeat(250000) } });
+  const feed = new lib.Records();
+  feed.refresh();
+  const mine = feed.feed.filter(f => f.sid === 's-feed');
+  assert.deepEqual(mine.map(f => [f.n, f.cat, f.who]), [[0, 'prompt', 'main'], [1, 'tool', 'builder'], [3, 'tool', 'verifier'], [4, 'failure', 'verifier'], [5, 'approval', 'main'], [6, 'tool', 'main']]);
+  const build = lib.eventDetail('s-feed', 1);
+  assert.equal(JSON.parse(build.input).command, long);
+  assert.equal(JSON.parse(build.output).stdout, 'built 12 files');
+  assert.equal(build.ms, 1234);
+  assert.equal(build.outcome, 'ok');
+  assert.equal(build.meta.agent_type, 'builder');
+  const failed = lib.eventDetail('s-feed', 3);
+  assert.equal(failed.outcome, 'failed');
+  assert.equal(failed.error, 'Exit code 1: 2 tests failed');
+  assert.equal(lib.eventDetail('s-feed', 0).input, 'Build the app');
+  assert.match(lib.eventDetail('s-feed', 6).output, /… \d+ more characters in the record$/);
+  for (const [sid, n] of [['..', 0], ['../s-feed', 0], ['s-feed', 99], ['s-feed', -1], ['s-feed', 'x']]) assert.equal(lib.eventDetail(sid, n), null, `${sid} ${n}`);
+  const d = await startDashboard();
+  try {
+    const r = await d.get('/api/event?sid=s-feed&n=3');
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).error, 'Exit code 1: 2 tests failed');
+    assert.equal((await fetch(`${d.info.url}/api/event?sid=s-feed&n=3`)).status, 401);
+    assert.equal((await d.get('/api/event?sid=s-feed&n=42')).status, 404);
+    const state = await (await d.get('/api/state')).json();
+    assert.ok(state.feed.some(f => f.sid === 's-feed' && f.n === 4 && f.cat === 'failure'));
+  } finally { d.proc.kill(); }
+});
