@@ -299,13 +299,14 @@ function tiles(s) {
 }
 const PANEL_IDS = { tiles: 'tiles', approvals: 'approvals', tasks: 'tasks', sessions: 'sessions', wiki: 'wiki', suggestions: 'suggestions', widgets: 'widgets', feed: 'feed-card' };
 function layout(dash) {
-  for (const [name, id] of Object.entries(PANEL_IDS)) {
-    const i = dash.panels.indexOf(name);
-    $(id).hidden = i < 0;
-    $(id).style.order = String(i + 1);
-  }
-  $('config-errors').hidden = !dash.errors.length;
+  const banner = $('config-errors');
+  banner.hidden = !dash.errors.length;
   paint('config-errors', dash.errors.length ? `<h2>Dashboard config needs attention <small>${esc(dash.file)} · invalid parts are skipped · check with node .claude/harness/cli.js dashboard check</small></h2><ul class="list">${dash.errors.map(e => `<li>${status('serious', '!', e)}</li>`).join('')}</ul>` : '');
+  const names = Object.keys(PANEL_IDS);
+  for (const name of names) $(PANEL_IDS[name]).hidden = !dash.panels.includes(name);
+  const order = [banner, ...[...dash.panels, ...names.filter(n => !dash.panels.includes(n))].map(n => $(PANEL_IDS[n]))];
+  const main = banner.parentElement;
+  if (order.some((el, i) => main.children[i] !== el)) order.forEach(el => main.appendChild(el));
 }
 function widgetBody(w) {
   if (w.status === 'needs-approval') return `<div class="empty">Runs after you click Allow in Approvals:</div><pre>${esc(w.command)}</pre>`;
